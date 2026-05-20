@@ -1,5 +1,5 @@
 'use client'
-import React, { useEffect, useState, useRef, useCallback, memo, useMemo } from 'react'
+import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, memo, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { useParams, useRouter } from 'next/navigation'
 import { FileText } from 'lucide-react'
@@ -155,13 +155,14 @@ type RowItemProps = {
   idx: number
   runs: TestRun[]
   isActiveRow: boolean
+  isSelected: boolean
   activeRunId: string | null
   resultsMap: Record<string, Record<string, TestResult>>
   editingRowId: string | null
   editTitle: string
   detailRowId: string | null
   onContextMenu: (e: React.MouseEvent, rowId: string) => void
-  onRowSelectOnly: (rowId: string) => void
+  onRowSelect: (e: React.MouseEvent, rowId: string) => void
   onCellClick: (runId: string, rowId: string) => void
   onOpenDetail: (rowId: string) => void
   onStartEditing: (rowId: string, title: string) => void
@@ -172,7 +173,7 @@ type RowItemProps = {
   onMenuIcon: (e: React.MouseEvent, rowId: string) => void
 }
 
-const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, activeRunId, resultsMap, editingRowId, editTitle, detailRowId, onContextMenu, onRowSelectOnly, onCellClick, onOpenDetail, onStartEditing, onEditTitleChange, onEditSave, onEditInsertAbove, onEditCancel, onMenuIcon }: RowItemProps) {
+const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected, activeRunId, resultsMap, editingRowId, editTitle, detailRowId, onContextMenu, onRowSelect, onCellClick, onOpenDetail, onStartEditing, onEditTitleChange, onEditSave, onEditInsertAbove, onEditCancel, onMenuIcon }: RowItemProps) {
   const isHeading = row.type === 'heading'
   const num = String(idx + 1).padStart(4, '0')
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -183,18 +184,31 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, activeRunId
     <div
       data-row-id={row.id}
       onContextMenu={e => onContextMenu(e, row.id)}
-      onClick={e => { e.stopPropagation(); if (!isHeading) { if (activeRunId) onCellClick(activeRunId, row.id); else onRowSelectOnly(row.id) } }}
+      onClick={e => {
+        e.stopPropagation()
+        // Modifier clicks drive multi-selection (case rows only — headings aren't copyable).
+        if (e.shiftKey || e.ctrlKey || e.metaKey) { if (!isHeading) onRowSelect(e, row.id); return }
+        // Plain click on a heading selects it as a single paste target.
+        if (isHeading) { onRowSelect(e, row.id); return }
+        if (activeRunId) onCellClick(activeRunId, row.id)
+        else onRowSelect(e, row.id)
+      }}
       style={{
         display: 'flex', alignItems: 'center',
         borderBottom: '1px solid var(--border)',
         minHeight: isHeading ? 44 : 40,
         width: '100%',
         cursor: isHeading ? 'default' : 'pointer',
-        background: isHeading
-          ? 'linear-gradient(90deg, rgba(14,165,233,0.13) 0%, rgba(14,165,233,0.04) 100%)'
+        userSelect: 'none', WebkitUserSelect: 'none',
+        background: isSelected
+          ? 'linear-gradient(90deg, rgba(14,165,233,0.16) 0%, rgba(14,165,233,0.07) 100%)'
+          : isHeading ? 'var(--bg-base-alt)'
           : isActiveRow ? 'rgba(14,165,233,0.10)' : 'transparent',
-        borderLeft: isHeading ? '3px solid var(--accent)' : isActiveRow ? '3px solid var(--accent)' : '3px solid transparent',
-        transition: 'none',
+        borderLeft: isSelected ? '3px solid var(--accent)'
+          : isHeading ? '3px solid var(--text-muted)'
+          : isActiveRow ? '3px solid var(--accent)' : '3px solid transparent',
+        boxShadow: isSelected ? 'inset 0 0 0 1px rgba(14,165,233,0.28)' : 'none',
+        transition: 'background 0.12s ease',
       }}
       >
 
@@ -272,7 +286,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, activeRunId
       {/* Result cells per run */}
       {runs.map(run => {
         if (isHeading) {
-          return <div key={run.id} style={{ width: 136, alignSelf: 'stretch', borderLeft: '1px solid var(--border-subtle)', flexShrink: 0, background: 'linear-gradient(90deg,rgba(14,165,233,0.06) 0%,transparent 100%)' }} />
+          return <div key={run.id} style={{ width: 136, alignSelf: 'stretch', borderLeft: '1px solid var(--border-subtle)', flexShrink: 0, background: 'var(--bg-base-alt)' }} />
         }
         const res = resultsMap[run.id]?.[row.id]
         const st = res?.status && res.status !== 'not_run' ? STATUS_ICONS[res.status] : null
@@ -309,8 +323,11 @@ export default function ScriptPage() {
   const sidebarFnsRef = useRef({ closeSidebar, openSidebar })
   sidebarFnsRef.current = { closeSidebar, openSidebar }
   useEffect(() => {
-    sidebarFnsRef.current.closeSidebar()
-    return () => { sidebarFnsRef.current.openSidebar() }
+    // Defer the auto-close two frames so the (heavy) script content paints first —
+    // otherwise the collapse animation competes with the initial render and janks.
+    let raf2 = 0
+    const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => sidebarFnsRef.current.closeSidebar()) })
+    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); sidebarFnsRef.current.openSidebar() }
   }, []) // mount/unmount only — manual toggles inside the script are respected
 
   const [script, setScript] = useState<Script | null>(null)
@@ -383,8 +400,25 @@ export default function ScriptPage() {
   const [rowMenu, setRowMenu] = useState<{ x: number; y: number; rowId: string } | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
 
+  // ── Multi-select + copy/paste clipboard ──────────────────────────────────────
+  type ClipItem = { type: 'case' | 'heading'; number: string; title: string; detail?: TestCaseDetail }
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(() => new Set())
+  const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null)
+  const [clipboard, setClipboard] = useState<ClipItem[]>([])
+  const [editMenuOpen, setEditMenuOpen] = useState(false)
+  const selectedRowIdsRef = useRef(selectedRowIds)
+  selectedRowIdsRef.current = selectedRowIds
+  const lastSelectedRowIdRef = useRef(lastSelectedRowId)
+  lastSelectedRowIdRef.current = lastSelectedRowId
+  const clipboardRef = useRef(clipboard)
+  clipboardRef.current = clipboard
+
   const addInputRef = useRef<HTMLInputElement>(null)
   const runHeaderRef = useRef<HTMLDivElement>(null)
+  const rowMenuRef = useRef<HTMLDivElement>(null)
+  // True while a paste is being persisted — pauses the background poll so it can't
+  // reload a momentarily-inconsistent row order (new rows inserted, sort_orders not yet normalized).
+  const pastingRef = useRef(false)
   const detailCacheRef = useRef<Record<string, TestCaseDetail>>({})
   // Stable refs so callbacks don't need to be recreated on every render
   const resultsMapRef = useRef(resultsMap)
@@ -637,10 +671,10 @@ export default function ScriptPage() {
 
   useEffect(() => {
     const interval = setInterval(() => {
-      if (document.visibilityState === 'visible' && !editingRowIdRef.current) forceReload()
+      if (document.visibilityState === 'visible' && !editingRowIdRef.current && !pastingRef.current) forceReload()
     }, 5000)
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && !editingRowIdRef.current) forceReload()
+      if (document.visibilityState === 'visible' && !editingRowIdRef.current && !pastingRef.current) forceReload()
     }
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onVisibility)
@@ -655,8 +689,14 @@ export default function ScriptPage() {
     const close = (e: MouseEvent) => {
       const target = e.target as HTMLElement
       if (!target.closest('[data-rowmenu]')) setRowMenu(null)
+      if (!target.closest('[data-editmenu]')) setEditMenuOpen(false)
       // Deselect active row when clicking outside the script content area
-      if (!target.closest('[data-script-content]')) setActiveRowId(null)
+      if (!target.closest('[data-script-content]')) { setActiveRowId(null); setSelectedRowIds(new Set()) }
+      // Clear the multi-selection when clicking anywhere that isn't a test row or a menu
+      // (the copy is already captured, so there's no reason to keep rows highlighted).
+      else if (!target.closest('[data-row-id]') && !target.closest('[data-rowmenu]') && !target.closest('[data-editmenu]')) {
+        setSelectedRowIds(new Set())
+      }
     }
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
@@ -689,6 +729,25 @@ export default function ScriptPage() {
     return () => document.removeEventListener('keydown', handleKey)
   }, [activeRowId, editingRowId])
 
+
+  // Keep the row context menu fully on-screen — flip it above the cursor when
+  // there isn't enough room below, and pull it in from the right/bottom edges.
+  useLayoutEffect(() => {
+    if (!rowMenu) return
+    const el = rowMenuRef.current
+    if (!el) return
+    const pad = 8
+    const w = el.offsetWidth
+    const h = el.offsetHeight
+    let left = rowMenu.x
+    let top = rowMenu.y
+    if (left + w + pad > window.innerWidth) left = Math.max(pad, window.innerWidth - w - pad)
+    if (top + h + pad > window.innerHeight) {
+      top = rowMenu.y - h >= pad ? rowMenu.y - h : Math.max(pad, window.innerHeight - h - pad)
+    }
+    el.style.left = `${left}px`
+    el.style.top = `${top}px`
+  }, [rowMenu, clipboard.length])
 
   const caseRows = useMemo(() => rows.filter(r => r.type === 'case'), [rows])
 
@@ -958,7 +1017,122 @@ export default function ScriptPage() {
   }, [rows, searchQuery])
 
   // ── Stable RowItem callbacks — never recreated, safe for React.memo ──────────
-  const handleRowSelectOnly = useCallback((rowId: string) => setActiveRowId(rowId), [])
+  // Multi-select: plain click selects one, ctrl/cmd toggles, shift extends a range.
+  const handleRowSelect = useCallback((e: React.MouseEvent, rowId: string) => {
+    const list = rowsRef.current
+    const row = list.find(r => r.id === rowId)
+    if (!row) return
+    // Range + toggle multi-select are for copying case rows; headings can only be
+    // single-selected (as a paste target).
+    if ((e.shiftKey || e.ctrlKey || e.metaKey) && row.type !== 'case') return
+    if (e.shiftKey && lastSelectedRowIdRef.current) {
+      const a = list.findIndex(r => r.id === lastSelectedRowIdRef.current)
+      const b = list.findIndex(r => r.id === rowId)
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a]
+        const range = list.slice(lo, hi + 1).filter(r => r.type === 'case').map(r => r.id)
+        setSelectedRowIds(new Set(range))
+      }
+      setActiveRowId(rowId)
+    } else if (e.ctrlKey || e.metaKey) {
+      setSelectedRowIds(prev => {
+        const next = new Set(prev)
+        if (next.has(rowId)) next.delete(rowId); else next.add(rowId)
+        return next
+      })
+      setLastSelectedRowId(rowId)
+      setActiveRowId(rowId)
+    } else {
+      setSelectedRowIds(new Set([rowId]))
+      setLastSelectedRowId(rowId)
+      setActiveRowId(rowId)
+    }
+  }, [])
+
+  // ── Copy selected case rows (with their details) into the clipboard ──────────
+  const copySelection = useCallback(async () => {
+    const ids = selectedRowIdsRef.current
+    if (ids.size === 0) return
+    const ordered = rowsRef.current.filter(r => ids.has(r.id) && r.type === 'case')
+    if (ordered.length === 0) return
+    // Clear the active selection — the copy is captured, no need to keep the rows highlighted.
+    setSelectedRowIds(new Set())
+    const items: ClipItem[] = await Promise.all(ordered.map(async r => {
+      let detail: TestCaseDetail | undefined = detailCacheRef.current[r.id]
+      if (!detail) {
+        detail = await getDetail(r.id).catch(() => undefined)
+        if (detail) detailCacheRef.current[r.id] = detail
+      }
+      return { type: r.type, number: r.number, title: r.title, detail }
+    }))
+    setClipboard(items)
+  }, [])
+
+  // ── Paste copied rows after/before a target row, renumber, persist ───────────
+  const pasteRows = useCallback((targetRowId: string, position: 'after' | 'before') => {
+    const items = clipboardRef.current
+    if (items.length === 0) return
+    const list = rowsRef.current
+    const idx = list.findIndex(r => r.id === targetRowId)
+    if (idx < 0) return
+    const insertAt = position === 'after' ? idx + 1 : idx
+    const newRows: TestRow[] = items.map(c => ({
+      id: generateId(), scriptId, order: 0, type: c.type, number: c.number, title: c.title,
+    }))
+    const merged = [...list.slice(0, insertAt), ...newRows, ...list.slice(insertAt)]
+    const renumbered = merged.map((r, i) => ({ ...r, order: i }))
+
+    // Optimistic update + select the freshly pasted block
+    setRows(renumbered)
+    setSelectedRowIds(new Set(newRows.map(r => r.id)))
+    setLastSelectedRowId(newRows[newRows.length - 1].id)
+    setActiveRowId(newRows[newRows.length - 1].id)
+    setClipboard([])   // consume the clipboard so the Paste options disappear
+    setEditMenuOpen(false)
+    setRowMenu(null)
+
+    // Persist: insert the new rows, normalize every sort_order, then copy details.
+    pastingRef.current = true
+    ;(async () => {
+      try {
+        await Promise.all(newRows.map(r => saveRow(scriptId, r.title, r.number, r.type, { id: r.id, order: r.order })))
+        await reorderRows(scriptId, renumbered)
+        await Promise.all(newRows.map((r, i) => {
+          const d = items[i].detail
+          if (!d || (!d.preConditions && !d.steps && !d.expected && !d.actual && !d.notes)) return Promise.resolve()
+          detailCacheRef.current[r.id] = d
+          return saveDetail(r.id, d)
+        }))
+      } catch (err) { console.error('pasteRows:', err) }
+      finally { pastingRef.current = false }
+    })()
+  }, [scriptId])
+
+  // Ctrl/Cmd+C copy selection, Ctrl/Cmd+V paste after, Shift+Ctrl/Cmd+V paste before.
+  // All ignored while typing in a field.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return
+      const tag = (e.target as HTMLElement).tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      const key = e.key.toLowerCase()
+      if (key === 'c') {
+        if (selectedRowIdsRef.current.size === 0) return
+        const sel = window.getSelection?.()
+        if (sel && sel.toString()) return // don't hijack a real text copy
+        e.preventDefault()
+        copySelection()
+      } else if (key === 'v') {
+        if (clipboardRef.current.length === 0) return
+        const target = activeRowIdRef.current
+        if (!target || !rowsRef.current.some(r => r.id === target)) return
+        e.preventDefault()
+        pasteRows(target, e.shiftKey ? 'before' : 'after')
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [copySelection, pasteRows])
   const openDetailCb = useCallback((rowId: string) => {
     setDetailRowId(prev => prev === rowId ? null : rowId)
   }, [])
@@ -1008,15 +1182,11 @@ export default function ScriptPage() {
   }, [scriptId, insertBlankRowAbove])  // eslint-disable-line react-hooks/exhaustive-deps
   const handleRowCtxCb = useCallback((e: React.MouseEvent, rowId: string) => {
     e.preventDefault(); e.stopPropagation()
-    const x = Math.min(e.clientX, window.innerWidth - 200 - 8)
-    const y = Math.min(e.clientY, window.innerHeight - 200 - 8)
-    setRowMenu({ x, y, rowId })
+    setRowMenu({ x: e.clientX, y: e.clientY, rowId })
   }, [])
   const handleMenuIconCb = useCallback((e: React.MouseEvent, rowId: string) => {
     e.stopPropagation()
-    const x = Math.min(e.clientX, window.innerWidth - 200 - 8)
-    const y = Math.min(e.clientY, window.innerHeight - 200 - 8)
-    setRowMenu({ x, y, rowId })
+    setRowMenu({ x: e.clientX, y: e.clientY, rowId })
   }, [])
 
 
@@ -1456,6 +1626,56 @@ export default function ScriptPage() {
             <span style={{ fontSize:13, color:'var(--text-primary)', fontWeight:700, letterSpacing:'-0.2px', maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{script?.name}</span>
           </div>
 
+          {/* ── Edit menu (copy / paste) ── */}
+          {(() => {
+            const target = activeRowId && rows.find(r => r.id === activeRowId) ? activeRowId : null
+            const hasClip = clipboard.length > 0
+            const pasteDisabledReason = !hasClip ? 'Nothing copied yet' : !target ? 'Select a target test case first' : ''
+            const pasteDisabled = !!pasteDisabledReason
+            return (
+              <div data-editmenu style={{ position:'relative', flexShrink:0 }} onClick={e => e.stopPropagation()}>
+                <button
+                  onClick={() => setEditMenuOpen(o => !o)}
+                  style={{
+                    display:'flex', alignItems:'center', gap:5, fontSize:12.5, fontWeight:600,
+                    color: editMenuOpen ? 'var(--accent)' : 'var(--text-secondary)',
+                    background: editMenuOpen ? 'var(--bg-depth)' : 'var(--bg-surface)',
+                    border:'1px solid var(--border-strong)', borderRadius:8, cursor:'pointer',
+                    padding:'5px 12px', transition:'all 0.14s',
+                  }}
+                  onMouseEnter={e => { if (!editMenuOpen) { e.currentTarget.style.color='var(--text-primary)'; e.currentTarget.style.borderColor='var(--border-accent)' } }}
+                  onMouseLeave={e => { if (!editMenuOpen) { e.currentTarget.style.color='var(--text-secondary)'; e.currentTarget.style.borderColor='var(--border-strong)' } }}>
+                  Edit <span style={{ fontSize:9, opacity:0.7 }}>▼</span>
+                </button>
+                {editMenuOpen && (
+                  <div style={{
+                    position:'absolute', top:'calc(100% + 6px)', left:0, minWidth:210, zIndex:9500,
+                    background:'var(--bg-depth)', border:'1px solid rgba(14,165,233,0.55)', borderRadius:10,
+                    padding:'5px 0', boxShadow:'0 0 0 1px rgba(14,165,233,0.18), 0 12px 36px rgba(0,0,0,0.55), 0 4px 12px rgba(14,165,233,0.20)',
+                  }}>
+                    <EditMenuItem
+                      label="Copy selection" shortcut="⌃C"
+                      disabled={selectedRowIds.size === 0}
+                      disabledReason="Select test cases first"
+                      onClick={() => { copySelection(); setEditMenuOpen(false) }}
+                    />
+                    <div style={{ height:1, background:'var(--border)', margin:'5px 0' }} />
+                    <EditMenuItem
+                      label="Paste after" shortcut="⌃V"
+                      disabled={pasteDisabled} disabledReason={pasteDisabledReason}
+                      onClick={() => { if (target) pasteRows(target, 'after') }}
+                    />
+                    <EditMenuItem
+                      label="Paste before" shortcut="⇧⌃V"
+                      disabled={pasteDisabled} disabledReason={pasteDisabledReason}
+                      onClick={() => { if (target) pasteRows(target, 'before') }}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          })()}
+
           {/* ── Stats chips ── */}
           {allRunsStats && (
             <div style={{ display:'flex', alignItems:'center', gap:5, flexShrink:0 }}>
@@ -1629,7 +1849,7 @@ export default function ScriptPage() {
         {/* ── Rows ── */}
         <div style={{ flex: 1, overflowY: 'auto', overflowX: 'auto' }}
           onScroll={e => { if (runHeaderRef.current) runHeaderRef.current.scrollLeft = (e.currentTarget as HTMLDivElement).scrollLeft }}
-          onClick={() => { setActiveRowId(null) }}>
+          onClick={() => { setActiveRowId(null); setSelectedRowIds(new Set()) }}>
 
           {/* Hint when no runs */}
           {runs.length === 0 && (
@@ -1650,13 +1870,14 @@ export default function ScriptPage() {
               idx={idx}
               runs={runs}
               isActiveRow={activeRowId === row.id}
+              isSelected={selectedRowIds.has(row.id)}
               activeRunId={activeRunId}
               resultsMap={resultsMap}
               editingRowId={editingRowId}
               editTitle={editTitle}
               detailRowId={detailRowId}
               onContextMenu={handleRowCtxCb}
-              onRowSelectOnly={handleRowSelectOnly}
+              onRowSelect={handleRowSelect}
               onCellClick={handleCellClick}
               onOpenDetail={openDetailCb}
               onStartEditing={startEditingRowCb}
@@ -1939,17 +2160,20 @@ export default function ScriptPage() {
           <div onClick={() => setRowMenu(null)} style={{ position: 'fixed', inset: 0, zIndex: 9490 }} />
           <div
             data-rowmenu
+            ref={rowMenuRef}
             style={{
               position: 'fixed',
               left: rowMenu.x,
               top: rowMenu.y,
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border-strong)',
+              maxHeight: 'calc(100vh - 16px)',
+              overflowY: 'auto',
+              background: 'var(--bg-depth)',
+              border: '1px solid rgba(14,165,233,0.55)',
               borderRadius: 10,
               padding: '5px 0',
               minWidth: 200,
               zIndex: 9500,
-              boxShadow: '0 8px 32px rgba(0,0,0,0.15), 0 2px 8px rgba(0,0,0,0.08)',
+              boxShadow: '0 0 0 1px rgba(14,165,233,0.18), 0 12px 36px rgba(0,0,0,0.55), 0 4px 12px rgba(14,165,233,0.20)',
             }}>
             {/* Only show TC number if available */}
             {rows.find(r => r.id === rowMenu.rowId)?.number && (
@@ -1972,18 +2196,49 @@ export default function ScriptPage() {
               onClick={() => { const r = rows.find(x => x.id === rowMenu.rowId); if (r) { setEditingRowId(r.id); setEditTitle(r.title) } setRowMenu(null) }}
             />
 
+            {/* ── Copy / paste ── */}
+            <div style={{ height: 1, background: 'var(--border)', margin: '5px 0' }} />
+            {rows.find(r => r.id === rowMenu.rowId)?.type === 'case' && (
+              <MenuItem icon="📄" label="Copy" onClick={() => {
+                const id = rowMenu.rowId
+                // Copy the multi-selection if this row is part of it, otherwise just this row.
+                if (!selectedRowIdsRef.current.has(id)) setSelectedRowIds(new Set([id]))
+                setTimeout(() => copySelection(), 0)
+                setRowMenu(null)
+              }} />
+            )}
+            {clipboard.length > 0 ? (
+              <>
+                <MenuItem icon="⬇" label={`Paste after (${clipboard.length})`} onClick={() => pasteRows(rowMenu.rowId, 'after')} />
+                <MenuItem icon="⬆" label={`Paste before (${clipboard.length})`} onClick={() => pasteRows(rowMenu.rowId, 'before')} />
+              </>
+            ) : (
+              <div style={{ padding: '8px 18px', fontSize: 11.5, color: 'var(--text-dim)', fontStyle: 'italic' }}>Nothing copied yet</div>
+            )}
+
             {/* Separator before danger zone */}
             <div style={{ height: 1, background: 'var(--border)', margin: '5px 0' }} />
-            <MenuItem icon="✕" label="Delete row" onClick={() => {
-              const id = rowMenu.rowId
-              const updatedRows = rows.filter(r => r.id !== id)
-              setRows(updatedRows)
-              setRowMenu(null)
-              // Delete then renormalize sort_orders so no gaps/duplicates remain
-              deleteRow(scriptId, id)
-                .then(() => reorderRows(scriptId, updatedRows))
-                .catch(console.error)
-            }} danger />
+            <MenuItem
+              icon="✕"
+              label={selectedRowIds.size > 1 && selectedRowIds.has(rowMenu.rowId) ? `Delete ${selectedRowIds.size} rows` : 'Delete row'}
+              onClick={() => {
+                // If the right-clicked row is part of a multi-selection, delete the whole
+                // selection; otherwise just the clicked row.
+                const sel = selectedRowIdsRef.current
+                const ids = sel.size > 1 && sel.has(rowMenu.rowId) ? Array.from(sel) : [rowMenu.rowId]
+                const idSet = new Set(ids)
+                const updatedRows = rows.filter(r => !idSet.has(r.id))
+                setRows(updatedRows)
+                setSelectedRowIds(new Set())
+                if (activeRowIdRef.current && idSet.has(activeRowIdRef.current)) setActiveRowId(null)
+                setRowMenu(null)
+                // Delete then renormalize sort_orders so no gaps/duplicates remain
+                Promise.all(ids.map(id => deleteRow(scriptId, id)))
+                  .then(() => reorderRows(scriptId, updatedRows))
+                  .catch(console.error)
+              }}
+              danger
+            />
           </div>
         </>,
         document.body
@@ -2094,6 +2349,30 @@ function MenuItem({ icon, label, onClick, danger = false }: { icon: string; labe
       }}>
       <span style={{ fontSize: 14, width: 18, textAlign: 'center', opacity: 0.8 }}>{icon}</span>
       {label}
+    </div>
+  )
+}
+
+function EditMenuItem({ label, shortcut, onClick, disabled = false, disabledReason = '' }: { label: string; shortcut?: string; onClick: () => void; disabled?: boolean; disabledReason?: string }) {
+  const [hovered, setHovered] = useState(false)
+  return (
+    <div
+      onClick={() => { if (!disabled) onClick() }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      title={disabled ? disabledReason : undefined}
+      style={{
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14,
+        padding: '8px 14px', margin: '0 4px', borderRadius: 6,
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        background: !disabled && hovered ? 'var(--bg-hover)' : 'transparent',
+        color: disabled ? 'var(--text-secondary)' : (hovered ? 'var(--text-primary)' : 'var(--text-body)'),
+        opacity: disabled ? 0.7 : 1,
+        fontSize: 13, fontWeight: 500, userSelect: 'none',
+        transition: 'background 0.12s, color 0.12s',
+      }}>
+      <span>{label}</span>
+      {shortcut && <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'monospace' }}>{shortcut}</span>}
     </div>
   )
 }

@@ -157,6 +157,10 @@ export default function PlanPage() {
 
   // Guard against concurrent reload calls (e.g. from notify() + explicit reload)
   const reloadingRef = useRef(false)
+  // Track folders/scripts being deleted so an in-flight poll can't flash them back
+  // before the DB delete is confirmed.
+  const deletingFolderIdsRef = useRef<Set<string>>(new Set())
+  const deletingScriptIdsRef = useRef<Set<string>>(new Set())
 
   // Lightweight post-duplication refresh — uses cached rows, no row re-fetching
   // Called instead of full reload() after duplicateScript / duplicateFolder
@@ -197,7 +201,10 @@ export default function PlanPage() {
     if (reloadingRef.current) return   // skip if already reloading
     reloadingRef.current = true
     try {
-    const [f, s, r] = await Promise.all([getFolders(planId), getScripts(planId), getTestRuns(planId)])
+    const [fRaw, sRaw, r] = await Promise.all([getFolders(planId), getScripts(planId), getTestRuns(planId)])
+    // Drop anything mid-deletion so a poll landing before the DB confirms can't flash it back.
+    const f = fRaw.filter(x => !deletingFolderIdsRef.current.has(x.id))
+    const s = sRaw.filter(x => !deletingScriptIdsRef.current.has(x.id) && !deletingFolderIdsRef.current.has(x.folderId))
     setFolders(f); setScripts(s); setRuns(r)
 
     // Fetch per-script runs + rows in parallel
@@ -943,6 +950,14 @@ export default function PlanPage() {
             <div
               onMouseDown={e => { if (!isFolderDuplicating) startFolderDrag(e, folder.id) }}
               onContextMenu={e => { if (!isFolderDuplicating) handleFolderCtx(e, folder.id) }}
+              onClick={e => {
+                // Whole header toggles collapse — but not when interacting with the rename
+                // input, stat buttons, or the chevron (which handles its own click). A real
+                // drag suppresses this click via the capture-phase blockClick in startFolderDrag.
+                if (isFolderDuplicating) return
+                if ((e.target as HTMLElement).closest('input, button, [data-no-drag]')) return
+                setCollapsed(prev => { const n = new Set(prev); n.has(folder.id) ? n.delete(folder.id) : n.add(folder.id); try { localStorage.setItem(`collapsed:${planId}`, JSON.stringify([...n])) } catch {} return n })
+              }}
               style={{
                 display:'flex', alignItems:'center', gap:10, padding:'12px 18px',
                 background: dragOverFolderId === folder.id
@@ -951,7 +966,7 @@ export default function PlanPage() {
                 border: dragOverFolderId === folder.id ? '1px solid rgba(14,165,233,0.60)' : '1px solid rgba(14,165,233,0.22)',
                 borderLeft:'3px solid #0ea5e9',
                 borderRadius: isCollapsed ? 11 : '11px 11px 0 0',
-                cursor: isFolderDuplicating ? 'wait' : draggingFolderId === folder.id ? 'grabbing' : 'default', userSelect:'none',
+                cursor: isFolderDuplicating ? 'wait' : draggingFolderId === folder.id ? 'grabbing' : 'pointer', userSelect:'none',
                 transition:'background 0.12s, border-color 0.12s',
               }}>
               <span
@@ -1093,7 +1108,21 @@ export default function PlanPage() {
           }} />
           <CtxItem label="Copy to another project" onClick={async () => { const f=folders.find(x=>x.id===folderMenu.folderId); if(f) { setFolderMenu(null); await openCopyFolderModal(f.id, f.name) } }} />
           <div style={{ height:1, background:'var(--border)', margin:'5px 0' }} />
-          <CtxItem label="Delete folder" danger onClick={async () => { if (confirm('Delete this folder and all scripts inside?')) { await deleteFolder(planId, folderMenu.folderId); reload() } setFolderMenu(null) }} />
+          <CtxItem label="Delete folder" danger onClick={() => {
+            const folderId = folderMenu.folderId
+            setFolderMenu(null)
+            if (!confirm('Delete this folder and all scripts inside?')) return
+            // Optimistic: remove the folder + its scripts immediately, persist in the background.
+            const scriptIds = scripts.filter(s => s.folderId === folderId).map(s => s.id)
+            deletingFolderIdsRef.current.add(folderId)
+            setFolders(prev => prev.filter(f => f.id !== folderId))
+            setScripts(prev => prev.filter(s => s.folderId !== folderId))
+            setFolderStats(prev => { const n = { ...prev }; delete n[folderId]; return n })
+            setScriptStats(prev => { const n = { ...prev }; scriptIds.forEach(id => delete n[id]); return n })
+            deleteFolder(planId, folderId)
+              .catch(console.error)
+              .finally(() => deletingFolderIdsRef.current.delete(folderId))
+          }} />
         </div>,
         document.body
       )}
@@ -1126,7 +1155,21 @@ export default function PlanPage() {
           }} />
           <CtxItem label="Export script" onClick={async () => { const s=scripts.find(x=>x.id===scriptMenu.scriptId); if(s) await handleExportScript(s.id, s.name); setScriptMenu(null) }} />
           <div style={{ height:1, background:'var(--border)', margin:'5px 0' }} />
-          <CtxItem label="Delete script" danger onClick={async () => { if (confirm('Delete this script?')) { await deleteScript(planId, scriptMenu.scriptId); reload() } setScriptMenu(null) }} />
+          <CtxItem label="Delete script" danger onClick={() => {
+            const scriptId = scriptMenu.scriptId
+            setScriptMenu(null)
+            if (!confirm('Delete this script?')) return
+            // Optimistic: remove the script immediately, persist in the background.
+            const folderId = scripts.find(s => s.id === scriptId)?.folderId
+            const remainingIds = scripts.filter(s => s.folderId === folderId && s.id !== scriptId).map(s => s.id)
+            deletingScriptIdsRef.current.add(scriptId)
+            setScripts(prev => prev.filter(s => s.id !== scriptId))
+            setScriptStats(prev => { const n = { ...prev }; delete n[scriptId]; return n })
+            if (folderId) setFolderStats(prev => ({ ...prev, [folderId]: sumStats(remainingIds.map(id => scriptStats[id] ?? zeroStats())) }))
+            deleteScript(planId, scriptId)
+              .catch(console.error)
+              .finally(() => deletingScriptIdsRef.current.delete(scriptId))
+          }} />
         </div>,
         document.body
       )}

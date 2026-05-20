@@ -37,11 +37,13 @@ function Shell({ children }: { children: React.ReactNode }) {
         />
       )}
 
-      {/* ── Sidebar ── */}
+      {/* ── Sidebar — slides via GPU transform (no width reflow) ── */}
       <aside style={{
-        width: open ? 'var(--sidebar-width)' : 0,
+        width: 'var(--sidebar-width)',
         overflow: 'hidden',
-        transition: animateSidebar ? 'width 0.24s cubic-bezier(0.4,0,0.2,1)' : 'none',
+        transform: open ? 'translateX(0)' : 'translateX(-100%)',
+        transition: animateSidebar ? 'transform 0.28s cubic-bezier(0.4,0,0.2,1)' : 'none',
+        willChange: 'transform',
         flexShrink: 0,
         position: 'fixed',
         top: 0, left: 0,
@@ -56,7 +58,7 @@ function Shell({ children }: { children: React.ReactNode }) {
       {/* ── Main ── */}
       <div style={{
         marginLeft: open && !isMobile ? 'var(--sidebar-width)' : 0,
-        transition: animateSidebar ? 'margin-left 0.24s cubic-bezier(0.4,0,0.2,1)' : 'none',
+        transition: animateSidebar ? 'margin-left 0.28s cubic-bezier(0.4,0,0.2,1)' : 'none',
         flex: 1, display: 'flex', flexDirection: 'column', minHeight: '100vh',
         minWidth: 0,
       }}>
