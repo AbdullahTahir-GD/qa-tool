@@ -436,13 +436,17 @@ export default function ScriptPage() {
   topStatsRef.current = topStats
   // Track run IDs being deleted so polling can't flash them back before DB confirms
   const deletingRunIdsRef = useRef<Set<string>>(new Set())
+  // Same for rows — a poll landing mid-delete must not re-add rows the DB hasn't dropped yet
+  const deletingRowIdsRef = useRef<Set<string>>(new Set())
 
   // reload() — two modes:
   //   skipResults=false (default): full reload including results (initial load, explicit refreshes)
   //   skipResults=true: reload rows/runs only, recompute stats from current resultsMap in memory —
   //     used by polling and Realtime row events so resultsMap is NEVER wiped mid-session
   const reload = useCallback(async (currentActiveRunId?: string | null, skipResults = false) => {
-    const [allScripts, rws, rns] = await Promise.all([getScripts(planId), getRows(scriptId), getTestRuns(planId, scriptId)])
+    const [allScripts, rwsRaw, rns] = await Promise.all([getScripts(planId), getRows(scriptId), getTestRuns(planId, scriptId)])
+    // Drop rows mid-deletion so a poll landing before the DB confirms can't flash them back.
+    const rws = deletingRowIdsRef.current.size ? rwsRaw.filter(r => !deletingRowIdsRef.current.has(r.id)) : rwsRaw
     setScript(allScripts.find(s => s.id === scriptId) || null)
     // Only replace rows array if it ACTUALLY differs — prevents flash when the
     // 5-second poll fires and nothing has changed.
@@ -688,13 +692,18 @@ export default function ScriptPage() {
   useEffect(() => {
     const close = (e: MouseEvent) => {
       const target = e.target as HTMLElement
-      if (!target.closest('[data-rowmenu]')) setRowMenu(null)
-      if (!target.closest('[data-editmenu]')) setEditMenuOpen(false)
+      const inRowMenu = target.closest('[data-rowmenu]')
+      const inEditMenu = target.closest('[data-editmenu]')
+      if (!inRowMenu) setRowMenu(null)
+      if (!inEditMenu) setEditMenuOpen(false)
+      // Clicks inside either menu must NOT clear the selection — menu actions
+      // (Delete N rows, Copy, Paste) depend on it. The menus are portalled to
+      // document.body, so they fall outside [data-script-content].
+      if (inRowMenu || inEditMenu) return
       // Deselect active row when clicking outside the script content area
       if (!target.closest('[data-script-content]')) { setActiveRowId(null); setSelectedRowIds(new Set()) }
-      // Clear the multi-selection when clicking anywhere that isn't a test row or a menu
-      // (the copy is already captured, so there's no reason to keep rows highlighted).
-      else if (!target.closest('[data-row-id]') && !target.closest('[data-rowmenu]') && !target.closest('[data-editmenu]')) {
+      // Clear the multi-selection when clicking anywhere that isn't a test row.
+      else if (!target.closest('[data-row-id]')) {
         setSelectedRowIds(new Set())
       }
     }
@@ -2228,6 +2237,7 @@ export default function ScriptPage() {
                 const ids = sel.size > 1 && sel.has(rowMenu.rowId) ? Array.from(sel) : [rowMenu.rowId]
                 const idSet = new Set(ids)
                 const updatedRows = rows.filter(r => !idSet.has(r.id))
+                ids.forEach(id => deletingRowIdsRef.current.add(id))
                 setRows(updatedRows)
                 setSelectedRowIds(new Set())
                 if (activeRowIdRef.current && idSet.has(activeRowIdRef.current)) setActiveRowId(null)
@@ -2236,6 +2246,7 @@ export default function ScriptPage() {
                 Promise.all(ids.map(id => deleteRow(scriptId, id)))
                   .then(() => reorderRows(scriptId, updatedRows))
                   .catch(console.error)
+                  .finally(() => ids.forEach(id => deletingRowIdsRef.current.delete(id)))
               }}
               danger
             />
