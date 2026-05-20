@@ -1074,7 +1074,7 @@ export default function PlanPage() {
 
       {/* ── Right-click context menus ── */}
       {folderMenu && createPortal(
-        <div ref={folderMenuRef} style={{ position:'fixed', left:folderMenu.x, top:folderMenu.y, background:'var(--bg-surface)', border:'1px solid var(--border-strong)', borderRadius:10, padding:'6px 0', minWidth:200, zIndex:9999, boxShadow:'0 8px 32px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.12)' }}>
+        <div ref={folderMenuRef} style={{ position:'fixed', left:folderMenu.x, top:folderMenu.y, background:'var(--bg-depth)', border:'1px solid rgba(14,165,233,0.55)', borderRadius:10, padding:'6px 0', minWidth:200, zIndex:9999, boxShadow:'0 0 0 1px rgba(14,165,233,0.18), 0 12px 36px rgba(0,0,0,0.55), 0 4px 12px rgba(14,165,233,0.20)' }}>
           <CtxItem label="+ New script" onClick={() => { handleAddScript(folderMenu.folderId); setFolderMenu(null) }} />
           <CtxItem label="📥 Import script" onClick={() => { setImportFolderId(folderMenu.folderId); setImportOpen(true); setFolderMenu(null) }} />
           <div style={{ height:1, background:'var(--border)', margin:'5px 0' }} />
@@ -1128,7 +1128,7 @@ export default function PlanPage() {
       )}
 
       {scriptMenu && createPortal(
-        <div ref={scriptMenuRef} style={{ position:'fixed', left:scriptMenu.x, top:scriptMenu.y, background:'var(--bg-surface)', border:'1px solid var(--border-strong)', borderRadius:10, padding:'6px 0', minWidth:200, zIndex:9999, boxShadow:'0 8px 32px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.12)' }}>
+        <div ref={scriptMenuRef} style={{ position:'fixed', left:scriptMenu.x, top:scriptMenu.y, background:'var(--bg-depth)', border:'1px solid rgba(14,165,233,0.55)', borderRadius:10, padding:'6px 0', minWidth:200, zIndex:9999, boxShadow:'0 0 0 1px rgba(14,165,233,0.18), 0 12px 36px rgba(0,0,0,0.55), 0 4px 12px rgba(14,165,233,0.20)' }}>
           <CtxItem label="Open script" onClick={() => { const s=scripts.find(x=>x.id===scriptMenu.scriptId); if(s) router.push(`/projects/${id}/plan/${planId}/script/${s.id}`); setScriptMenu(null) }} />
           <CtxItem label="Rename script" onClick={() => { const s=scripts.find(x=>x.id===scriptMenu.scriptId); if(s){ setEditingScriptId(s.id); setEditScriptName(s.name) } setScriptMenu(null) }} />
           <CtxItem label="Duplicate script" onClick={async () => {

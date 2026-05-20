@@ -186,8 +186,8 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
       onContextMenu={e => onContextMenu(e, row.id)}
       onClick={e => {
         e.stopPropagation()
-        // Modifier clicks drive multi-selection (case rows only — headings aren't copyable).
-        if (e.shiftKey || e.ctrlKey || e.metaKey) { if (!isHeading) onRowSelect(e, row.id); return }
+        // Modifier clicks drive multi-selection (headings included).
+        if (e.shiftKey || e.ctrlKey || e.metaKey) { onRowSelect(e, row.id); return }
         // Plain click on a heading selects it as a single paste target.
         if (isHeading) { onRowSelect(e, row.id); return }
         if (activeRunId) onCellClick(activeRunId, row.id)
@@ -439,6 +439,25 @@ export default function ScriptPage() {
   // Same for rows — a poll landing mid-delete must not re-add rows the DB hasn't dropped yet
   const deletingRowIdsRef = useRef<Set<string>>(new Set())
 
+  // ── Undo (Ctrl/Cmd+Z) — snapshot the rows before each structural/content change ──
+  type UndoEntry = { rows: TestRow[]; details: Record<string, TestCaseDetail>; label: string }
+  const undoStackRef = useRef<UndoEntry[]>([])
+  const [undoToast, setUndoToast] = useState<string | null>(null)
+  const undoToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const showUndoToast = useCallback((msg: string) => {
+    setUndoToast(msg)
+    if (undoToastTimerRef.current) clearTimeout(undoToastTimerRef.current)
+    undoToastTimerRef.current = setTimeout(() => setUndoToast(null), 1800)
+  }, [])
+  const pushUndo = useCallback((label: string) => {
+    undoStackRef.current.push({
+      rows: rowsRef.current.map(r => ({ ...r })),
+      details: { ...detailCacheRef.current },
+      label,
+    })
+    if (undoStackRef.current.length > 60) undoStackRef.current.shift()
+  }, [])
+
   // reload() — two modes:
   //   skipResults=false (default): full reload including results (initial load, explicit refreshes)
   //   skipResults=true: reload rows/runs only, recompute stats from current resultsMap in memory —
@@ -549,6 +568,9 @@ export default function ScriptPage() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'rows',
         filter: `script_id=eq.${scriptId}` },
         ({ eventType, new: newRow, old: oldRow }: { eventType: string; new: Record<string,unknown>; old: Record<string,unknown> }) => {
+          // During a paste/undo, our optimistic state is authoritative — ignore all row
+          // echoes (including stale ones from the action being undone) so nothing flashes.
+          if (pastingRef.current) return
           if (eventType === 'DELETE') {
             const r = oldRow as { id: string }
             if (!r.id) return
@@ -557,6 +579,10 @@ export default function ScriptPage() {
           }
           const r = newRow as { id: string; script_id: string; type: 'case'|'heading'; number: string; title: string; order: number }
           if (!r.id) return
+          // Ignore late INSERT/UPDATE echoes for a row we're actively deleting (e.g. the
+          // original "add" echo arriving after an undo removed the row) — otherwise it
+          // would briefly re-appear before our delete echo lands.
+          if (deletingRowIdsRef.current.has(r.id)) return
           const incoming: TestRow = {
             id: r.id, scriptId: r.script_id, type: r.type,
             number: r.number ?? '', title: r.title ?? '', order: r.order ?? 0,
@@ -702,8 +728,9 @@ export default function ScriptPage() {
       if (inRowMenu || inEditMenu) return
       // Deselect active row when clicking outside the script content area
       if (!target.closest('[data-script-content]')) { setActiveRowId(null); setSelectedRowIds(new Set()) }
-      // Clear the multi-selection when clicking anywhere that isn't a test row.
-      else if (!target.closest('[data-row-id]')) {
+      // Clear the multi-selection when clicking empty space — but NOT inside the run
+      // panel (its status buttons act on the selection) or on a test row.
+      else if (!target.closest('[data-row-id]') && !target.closest('[data-run-panel]')) {
         setSelectedRowIds(new Set())
       }
     }
@@ -767,6 +794,7 @@ export default function ScriptPage() {
   }
 
   const insertBlankRowAbove = (rowId: string) => {
+    pushUndo('insert row')
     const newId = generateId()
     const idx = rows.findIndex(r => r.id === rowId)
     const newRow: TestRow = { id: newId, scriptId, order: idx, type: 'case', number: '', title: '' }
@@ -786,6 +814,7 @@ export default function ScriptPage() {
     // create another blank below, they press Enter (with text) which saves +
     // spawns the next blank automatically (see handleEditSaveCb).
     if (e.shiftKey) {
+      pushUndo('add row')
       const currentRows = rowsRef.current
       let baseLen = currentRows.length
       const title = newTitle.trim()
@@ -814,6 +843,7 @@ export default function ScriptPage() {
     }
 
     // ── Enter with text: save normally (existing behavior) ──
+    pushUndo('add row')
     const title = newTitle.trim()
     const newId = generateId()
     const order = rows.length
@@ -862,6 +892,7 @@ export default function ScriptPage() {
     }) || caseRows[0]
     if (first) {
       setActiveRowId(first.id)
+      setLastSelectedRowId(first.id)   // keep the shift-select anchor in sync
       const res = resultsMap[runId]?.[first.id]
       setPanelComment(res?.comment || '')
       setPanelBugId(res?.bugId || '')
@@ -877,6 +908,12 @@ export default function ScriptPage() {
   activeRowIdRef.current = activeRowId
 
   const handleCellClick = useCallback((runId: string, rowId: string) => {
+    // A plain cell click is single-target marking — drop any multi-selection so the
+    // panel status buttons act on this one row, not a stale bulk selection.
+    setSelectedRowIds(prev => prev.size ? new Set() : prev)
+    // Make this the shift-select anchor, so a later Shift+click ranges from HERE
+    // (not from a stale earlier anchor near the top).
+    setLastSelectedRowId(rowId)
     // Skip all state updates if clicking the already-active row in the same run
     if (activeRunIdRef.current === runId && activeRowIdRef.current === rowId) return
     if (activeRunIdRef.current !== runId) setActiveRunId(runId)
@@ -891,6 +928,30 @@ export default function ScriptPage() {
   const handlePanelStatus = (status: TestStatus) => {
     if (!activeRunId || !activeRowId) return
     const runId = activeRunId
+
+    // ── Bulk: if 2+ case rows are selected, apply the status to all of them ──
+    const selectedCaseIds = caseRows.filter(r => selectedRowIds.has(r.id)).map(r => r.id)
+    if (selectedCaseIds.length > 1) {
+      const updatedRunMap = { ...(resultsMap[runId] || {}) }
+      selectedCaseIds.forEach(id => {
+        const ex = updatedRunMap[id]
+        updatedRunMap[id] = { id: ex?.id || '', runId, rowId: id, status, comment: ex?.comment || '', bugId: ex?.bugId || '' }
+      })
+      const updatedMap = { ...resultsMap, [runId]: updatedRunMap }
+      setResultsMap(updatedMap)
+      // Recompute stats from scratch (cheap, one button click)
+      const runStats = computeStats(caseRows, Object.values(updatedRunMap))
+      setTopStats(runStats)
+      setPerRunStats(prev => ({ ...prev, [runId]: runStats }))
+      setAllRunsStats(sumStats(runs.map(run => computeStats(caseRows, Object.values(updatedMap[run.id] || {})))))
+      // Persist each (preserving any existing comment/bug per row)
+      selectedCaseIds.forEach(id => {
+        const ex = resultsMap[runId]?.[id]
+        setResult(runId, id, status, ex?.comment || '', ex?.bugId || '').catch(console.error)
+      })
+      return
+    }
+
     const rowId = activeRowId
     const comment = getPanelComment()
     const bugId = getPanelBugId()
@@ -934,6 +995,7 @@ export default function ScriptPage() {
     const next = caseRows[idx + 1]
     if (next) {
       setActiveRowId(next.id)
+      setLastSelectedRowId(next.id)   // keep the shift-select anchor in sync
       const res = resultsMap[runId]?.[next.id]
       setPanelComment(res?.comment || '')
       setPanelBugId(res?.bugId || '')
@@ -956,6 +1018,7 @@ export default function ScriptPage() {
     const next = dir === 'next' ? caseRows[idx + 1] : caseRows[idx - 1]
     if (!next) return
     setActiveRowId(next.id)
+    setLastSelectedRowId(next.id)   // keep the shift-select anchor in sync
     const res = resultsMap[activeRunId]?.[next.id]
     setPanelComment(res?.comment || '')
     setPanelBugId(res?.bugId || '')
@@ -1004,16 +1067,42 @@ export default function ScriptPage() {
     setRowMenu({ x, y, rowId })
   }
 
+  // Targets the whole multi-selection when the acted-on row is part of it, else just that row.
+  const selectionTargets = (rowId: string) => {
+    const sel = selectedRowIdsRef.current
+    return sel.size > 1 && sel.has(rowId) ? Array.from(sel) : [rowId]
+  }
   const makeHeading = (rowId: string) => {
-    setRows(prev => prev.map(r => r.id === rowId ? { ...r, type: 'heading' as const, number: '' } : r))
+    pushUndo('make heading')
+    const ids = new Set(selectionTargets(rowId))
+    setRows(prev => prev.map(r => ids.has(r.id) ? { ...r, type: 'heading' as const, number: '' } : r))
     setRowMenu(null)
-    updateRow(scriptId, rowId, { type: 'heading', number: '' }).catch(console.error)
+    ids.forEach(id => updateRow(scriptId, id, { type: 'heading', number: '' }).catch(console.error))
   }
   const makeCase = (rowId: string) => {
-    setRows(prev => prev.map(r => r.id === rowId ? { ...r, type: 'case' as const } : r))
+    pushUndo('make test case')
+    const ids = new Set(selectionTargets(rowId))
+    setRows(prev => prev.map(r => ids.has(r.id) ? { ...r, type: 'case' as const } : r))
     setRowMenu(null)
-    updateRow(scriptId, rowId, { type: 'case' }).catch(console.error)
+    ids.forEach(id => updateRow(scriptId, id, { type: 'case' }).catch(console.error))
   }
+
+  // Shared delete — optimistic remove, undo snapshot, poll guard, persist + renormalize.
+  const deleteRowsByIds = useCallback((ids: string[]) => {
+    if (ids.length === 0) return
+    const idSet = new Set(ids)
+    const updatedRows = rowsRef.current.filter(r => !idSet.has(r.id))
+    pushUndo(`delete ${ids.length} row${ids.length > 1 ? 's' : ''}`)
+    ids.forEach(id => deletingRowIdsRef.current.add(id))
+    setRows(updatedRows)
+    setSelectedRowIds(new Set())
+    if (activeRowIdRef.current && idSet.has(activeRowIdRef.current)) setActiveRowId(null)
+    setRowMenu(null)
+    Promise.all(ids.map(id => deleteRow(scriptId, id)))
+      .then(() => reorderRows(scriptId, updatedRows))
+      .catch(console.error)
+      .finally(() => ids.forEach(id => deletingRowIdsRef.current.delete(id)))
+  }, [scriptId, pushUndo])
 
   // ── Search ───────────────────────────────────────────────────────────────────
   const caseRowsRef = useRef(caseRows)
@@ -1031,15 +1120,12 @@ export default function ScriptPage() {
     const list = rowsRef.current
     const row = list.find(r => r.id === rowId)
     if (!row) return
-    // Range + toggle multi-select are for copying case rows; headings can only be
-    // single-selected (as a paste target).
-    if ((e.shiftKey || e.ctrlKey || e.metaKey) && row.type !== 'case') return
     if (e.shiftKey && lastSelectedRowIdRef.current) {
       const a = list.findIndex(r => r.id === lastSelectedRowIdRef.current)
       const b = list.findIndex(r => r.id === rowId)
       if (a >= 0 && b >= 0) {
         const [lo, hi] = a < b ? [a, b] : [b, a]
-        const range = list.slice(lo, hi + 1).filter(r => r.type === 'case').map(r => r.id)
+        const range = list.slice(lo, hi + 1).map(r => r.id)
         setSelectedRowIds(new Set(range))
       }
       setActiveRowId(rowId)
@@ -1062,7 +1148,7 @@ export default function ScriptPage() {
   const copySelection = useCallback(async () => {
     const ids = selectedRowIdsRef.current
     if (ids.size === 0) return
-    const ordered = rowsRef.current.filter(r => ids.has(r.id) && r.type === 'case')
+    const ordered = rowsRef.current.filter(r => ids.has(r.id))
     if (ordered.length === 0) return
     // Clear the active selection — the copy is captured, no need to keep the rows highlighted.
     setSelectedRowIds(new Set())
@@ -1084,6 +1170,7 @@ export default function ScriptPage() {
     const list = rowsRef.current
     const idx = list.findIndex(r => r.id === targetRowId)
     if (idx < 0) return
+    pushUndo(`paste ${items.length} case${items.length > 1 ? 's' : ''}`)
     const insertAt = position === 'after' ? idx + 1 : idx
     const newRows: TestRow[] = items.map(c => ({
       id: generateId(), scriptId, order: 0, type: c.type, number: c.number, title: c.title,
@@ -1115,7 +1202,59 @@ export default function ScriptPage() {
       } catch (err) { console.error('pasteRows:', err) }
       finally { pastingRef.current = false }
     })()
-  }, [scriptId])
+  }, [scriptId, pushUndo])
+
+  // Undo — restore the most recent snapshot and reconcile the DB (re-insert deleted
+  // rows with their details, drop added rows, revert edits, fix ordering).
+  const applyUndo = useCallback(() => {
+    const entry = undoStackRef.current.pop()
+    if (!entry) { showUndoToast('Nothing to undo'); return }
+    const target = entry.rows
+    const current = rowsRef.current
+    const targetIds = new Set(target.map(r => r.id))
+    const curById = new Map(current.map(r => [r.id, r]))
+
+    const toDelete = current.filter(r => !targetIds.has(r.id))
+    const toInsert = target.filter(r => !curById.has(r.id))
+    const toUpdate = target.filter(r => {
+      const c = curById.get(r.id)
+      return c && (c.title !== r.title || c.number !== r.number || c.type !== r.type)
+    })
+
+    // Optimistic restore
+    setRows(target.map((r, i) => ({ ...r, order: i })))
+    setSelectedRowIds(new Set())
+    setEditingRowId(null)
+    if (activeRowIdRef.current && !targetIds.has(activeRowIdRef.current)) setActiveRowId(null)
+    showUndoToast(`Undo: ${entry.label}`)
+
+    // Persist — pause poll + guard deletes during the inconsistent window
+    pastingRef.current = true
+    toDelete.forEach(r => deletingRowIdsRef.current.add(r.id))
+    ;(async () => {
+      try {
+        await Promise.all(toDelete.map(r => deleteRow(scriptId, r.id)))
+        await Promise.all(toInsert.map(r => saveRow(scriptId, r.title, r.number, r.type, { id: r.id, order: r.order })))
+        await Promise.all(toUpdate.map(r => updateRow(scriptId, r.id, { title: r.title, number: r.number, type: r.type })))
+        await reorderRows(scriptId, target)
+        // Restore details for re-inserted rows (best-effort from the snapshot's cache)
+        await Promise.all(toInsert.map(r => {
+          const d = entry.details[r.id]
+          if (!d || (!d.preConditions && !d.steps && !d.expected && !d.actual && !d.notes)) return Promise.resolve()
+          detailCacheRef.current[r.id] = d
+          return saveDetail(r.id, d)
+        }))
+      } catch (err) { console.error('undo:', err) }
+      finally {
+        // Hold the echo guard briefly so a stale echo from the undone action that
+        // arrives just after our writes settle can't flash the old state back.
+        setTimeout(() => {
+          pastingRef.current = false
+          toDelete.forEach(r => deletingRowIdsRef.current.delete(r.id))
+        }, 450)
+      }
+    })()
+  }, [scriptId, showUndoToast])
 
   // Ctrl/Cmd+C copy selection, Ctrl/Cmd+V paste after, Shift+Ctrl/Cmd+V paste before.
   // All ignored while typing in a field.
@@ -1125,6 +1264,20 @@ export default function ScriptPage() {
       const tag = (e.target as HTMLElement).tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA') return
       const key = e.key.toLowerCase()
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault()
+        applyUndo()
+        return
+      }
+      if (key === 'a') {
+        // Select all test cases (skip headings)
+        const caseIds = rowsRef.current.filter(r => r.type === 'case').map(r => r.id)
+        if (caseIds.length === 0) return
+        e.preventDefault()
+        setSelectedRowIds(new Set(caseIds))
+        setLastSelectedRowId(caseIds[caseIds.length - 1])
+        return
+      }
       if (key === 'c') {
         if (selectedRowIdsRef.current.size === 0) return
         const sel = window.getSelection?.()
@@ -1141,7 +1294,23 @@ export default function ScriptPage() {
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [copySelection, pasteRows])
+  }, [copySelection, pasteRows, applyUndo])
+
+  // Delete key — remove the selected rows (ignored while typing or editing a row).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete') return
+      const tag = (e.target as HTMLElement).tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      if (editingRowIdRef.current) return
+      const ids = Array.from(selectedRowIdsRef.current)
+      if (ids.length === 0) return
+      e.preventDefault()
+      deleteRowsByIds(ids)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [deleteRowsByIds])
   const openDetailCb = useCallback((rowId: string) => {
     setDetailRowId(prev => prev === rowId ? null : rowId)
   }, [])
@@ -1151,6 +1320,8 @@ export default function ScriptPage() {
   const handleEditCancelCb = useCallback(() => setEditingRowId(null), [])
   const handleEditSaveCb = useCallback((rowId: string, title: string, advance: boolean = false) => {
     if (title) {
+      const cur = rowsRef.current.find(r => r.id === rowId)
+      if (cur && cur.title !== title) pushUndo('edit text')
       setRows(prev => prev.map(r => r.id === rowId ? { ...r, title } : r))
       updateRow(scriptId, rowId, { title }).catch(console.error)
     }
@@ -1916,7 +2087,7 @@ export default function ScriptPage() {
 
       {/* ══ RIGHT PANEL ══ */}
       {panelOpen && (
-        <div style={{
+        <div data-run-panel style={{
           width: 'min(365px, 38vw)',
           minWidth: 260,
           flexShrink: 0,
@@ -2109,8 +2280,28 @@ export default function ScriptPage() {
                   <div style={{ marginBottom:8 }}>
                     <button
                       onClick={() => {
-                        if (!activeRunId || !activeRowId) return
+                        if (!activeRunId) return
                         const runId = activeRunId
+
+                        // ── Bulk: clear results for all selected case rows ──
+                        const selectedCaseIds = caseRows.filter(r => selectedRowIds.has(r.id)).map(r => r.id)
+                        if (selectedCaseIds.length > 1) {
+                          const updatedRunMap = { ...(resultsMap[runId] || {}) }
+                          selectedCaseIds.forEach(id => { delete updatedRunMap[id] })
+                          const updatedMap = { ...resultsMap, [runId]: updatedRunMap }
+                          setResultsMap(updatedMap)
+                          const runStats = computeStats(caseRows, Object.values(updatedRunMap))
+                          setTopStats(runStats)
+                          setPerRunStats(prev => ({ ...prev, [runId]: runStats }))
+                          setAllRunsStats(sumStats(runs.map(run => computeStats(caseRows, Object.values(updatedMap[run.id] || {})))))
+                          selectedCaseIds.forEach(id => {
+                            const ex = resultsMap[runId]?.[id]
+                            setResult(runId, id, 'not_run', ex?.comment || '', ex?.bugId || '').catch(console.error)
+                          })
+                          return
+                        }
+
+                        if (!activeRowId) return
                         const rowId = activeRowId
                         const prevStatus = resultsMap[runId]?.[rowId]?.status
                         const updatedMap = { ...resultsMap, [runId]: { ...resultsMap[runId] } }
@@ -2191,31 +2382,39 @@ export default function ScriptPage() {
               </div>
             )}
 
-            {rows.find(r => r.id === rowMenu.rowId)?.type === 'case' ? (
-              <>
-                <MenuItem icon="📋" label="Open details" onClick={() => { openDetail(rowMenu.rowId); setRowMenu(null) }} />
-                <MenuItem icon="H" label="Make Heading" onClick={() => makeHeading(rowMenu.rowId)} />
-              </>
-            ) : (
-              <MenuItem icon="✓" label="Make Test Case" onClick={() => makeCase(rowMenu.rowId)} />
+            {(() => {
+              const multi = selectedRowIds.size > 1 && selectedRowIds.has(rowMenu.rowId)
+              const suffix = multi ? ` (${selectedRowIds.size})` : ''
+              return rows.find(r => r.id === rowMenu.rowId)?.type === 'case' ? (
+                <>
+                  {!multi && <MenuItem icon="📋" label="Open details" onClick={() => { openDetail(rowMenu.rowId); setRowMenu(null) }} />}
+                  <MenuItem icon="H" label={`Make Heading${suffix}`} onClick={() => makeHeading(rowMenu.rowId)} />
+                </>
+              ) : (
+                <MenuItem icon="✓" label={`Make Test Case${suffix}`} onClick={() => makeCase(rowMenu.rowId)} />
+              )
+            })()}
+            {!(selectedRowIds.size > 1 && selectedRowIds.has(rowMenu.rowId)) && (
+              <MenuItem
+                icon="✏️"
+                label="Edit text"
+                onClick={() => { const r = rows.find(x => x.id === rowMenu.rowId); if (r) { setEditingRowId(r.id); setEditTitle(r.title) } setRowMenu(null) }}
+              />
             )}
-            <MenuItem
-              icon="✏️"
-              label="Edit text"
-              onClick={() => { const r = rows.find(x => x.id === rowMenu.rowId); if (r) { setEditingRowId(r.id); setEditTitle(r.title) } setRowMenu(null) }}
-            />
 
             {/* ── Copy / paste ── */}
             <div style={{ height: 1, background: 'var(--border)', margin: '5px 0' }} />
-            {rows.find(r => r.id === rowMenu.rowId)?.type === 'case' && (
-              <MenuItem icon="📄" label="Copy" onClick={() => {
+            <MenuItem
+              icon="📄"
+              label={selectedRowIds.size > 1 && selectedRowIds.has(rowMenu.rowId) ? `Copy (${selectedRowIds.size})` : 'Copy'}
+              onClick={() => {
                 const id = rowMenu.rowId
                 // Copy the multi-selection if this row is part of it, otherwise just this row.
                 if (!selectedRowIdsRef.current.has(id)) setSelectedRowIds(new Set([id]))
                 setTimeout(() => copySelection(), 0)
                 setRowMenu(null)
-              }} />
-            )}
+              }}
+            />
             {clipboard.length > 0 ? (
               <>
                 <MenuItem icon="⬇" label={`Paste after (${clipboard.length})`} onClick={() => pasteRows(rowMenu.rowId, 'after')} />
@@ -2234,24 +2433,27 @@ export default function ScriptPage() {
                 // If the right-clicked row is part of a multi-selection, delete the whole
                 // selection; otherwise just the clicked row.
                 const sel = selectedRowIdsRef.current
-                const ids = sel.size > 1 && sel.has(rowMenu.rowId) ? Array.from(sel) : [rowMenu.rowId]
-                const idSet = new Set(ids)
-                const updatedRows = rows.filter(r => !idSet.has(r.id))
-                ids.forEach(id => deletingRowIdsRef.current.add(id))
-                setRows(updatedRows)
-                setSelectedRowIds(new Set())
-                if (activeRowIdRef.current && idSet.has(activeRowIdRef.current)) setActiveRowId(null)
-                setRowMenu(null)
-                // Delete then renormalize sort_orders so no gaps/duplicates remain
-                Promise.all(ids.map(id => deleteRow(scriptId, id)))
-                  .then(() => reorderRows(scriptId, updatedRows))
-                  .catch(console.error)
-                  .finally(() => ids.forEach(id => deletingRowIdsRef.current.delete(id)))
+                deleteRowsByIds(sel.size > 1 && sel.has(rowMenu.rowId) ? Array.from(sel) : [rowMenu.rowId])
               }}
               danger
             />
           </div>
         </>,
+        document.body
+      )}
+
+      {/* Undo toast */}
+      {undoToast && createPortal(
+        <div style={{
+          position: 'fixed', bottom: 26, left: '50%', transform: 'translateX(-50%)',
+          background: 'var(--bg-depth)', color: 'var(--text-primary)',
+          border: '1px solid rgba(14,165,233,0.55)', borderRadius: 10,
+          padding: '9px 16px', fontSize: 12.5, fontWeight: 600, zIndex: 9999,
+          boxShadow: '0 0 0 1px rgba(14,165,233,0.18), 0 12px 36px rgba(0,0,0,0.55), 0 4px 12px rgba(14,165,233,0.20)',
+          display: 'flex', alignItems: 'center', gap: 9, pointerEvents: 'none',
+        }}>
+          <span style={{ fontSize: 14, color: 'var(--accent)' }}>↩</span>{undoToast}
+        </div>,
         document.body
       )}
 
