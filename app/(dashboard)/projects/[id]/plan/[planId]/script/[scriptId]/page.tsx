@@ -751,15 +751,15 @@ export default function ScriptPage() {
     return () => cancelAnimationFrame(id)
   }, [editingRowId])
 
-  // Global Shift+Enter: insert blank row above selected row (when not already editing)
+  // Global Enter on a selected row: Enter → insert blank BELOW, Shift+Enter → ABOVE.
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && e.shiftKey && activeRowId && !editingRowId) {
-        const tag = (e.target as HTMLElement).tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return
-        e.preventDefault()
-        insertBlankRowAbove(activeRowId)
-      }
+      if (e.key !== 'Enter' || !activeRowId || editingRowId) return
+      const tag = (e.target as HTMLElement).tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      e.preventDefault()
+      if (e.shiftKey) insertBlankRowAbove(activeRowId)
+      else insertBlankRowBelow(activeRowId)
     }
     document.addEventListener('keydown', handleKey)
     return () => document.removeEventListener('keydown', handleKey)
@@ -801,6 +801,20 @@ export default function ScriptPage() {
     setRows(prev => { const c = [...prev]; c.splice(idx < 0 ? 0 : idx, 0, newRow); return c })
     startEditingRow(newId, '')
     insertRowBefore(scriptId, rowId, 'case', newId).catch(console.error)
+  }
+
+  const insertBlankRowBelow = (rowId: string) => {
+    pushUndo('insert row')
+    const list = rowsRef.current
+    const idx = list.findIndex(r => r.id === rowId)
+    const insertAt = idx < 0 ? list.length : idx + 1
+    const after = list[insertAt]   // the row currently below the target (gets pushed down)
+    const newId = generateId()
+    const newRow: TestRow = { id: newId, scriptId, order: insertAt, type: 'case', number: '', title: '' }
+    setRows(prev => { const c = [...prev]; c.splice(insertAt, 0, newRow); return c })
+    startEditingRow(newId, '')
+    if (after) insertRowBefore(scriptId, after.id, 'case', newId).catch(console.error)
+    else saveRow(scriptId, '', '', 'case', { id: newId, order: insertAt }).catch(console.error)
   }
 
   // ── Add row ──
@@ -1346,9 +1360,14 @@ export default function ScriptPage() {
         setActiveRowId(nextBlank.id)
         return
       }
-      // No more blanks below → exit edit mode and return focus to the bottom add input.
-      setEditingRowId(null)
-      setTimeout(() => addInputRef.current?.focus(), 30)
+      // No blank below → insert a fresh row right below and keep editing, so holding
+      // Enter inserts test cases continuously at the current position.
+      if (title) {
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].id === rowId) { list[i] = { ...list[i], title }; break }
+        }
+      }
+      insertBlankRowBelow(rowId)
       return
     }
     setEditingRowId(null)
