@@ -683,6 +683,7 @@ export interface Team {
   id: string
   name: string
   createdAt: string
+  logoUrl?: string
 }
 
 export interface TeamMember {
@@ -708,17 +709,19 @@ export async function getMyTeams(): Promise<Team[]> {
   const userId = await getCurrentUserId()
   const cached = _get<Team[]>(`teams:${userId}`)
   if (cached) return cached
-  // Single JOIN query — was previously 2 sequential round trips
+  // Single JOIN query — was previously 2 sequential round trips.
+  // teams!inner(*) is forward-compatible: a newly-added column like logo_url
+  // shows up automatically, and stays undefined before the migration is run.
   const { data, error } = await supabase
     .from('team_members')
-    .select('teams!inner(id, name, created_at)')
+    .select('teams!inner(*)')
     .eq('user_id', userId)
   if (error) { console.error('getMyTeams:', error); return [] }
   const result: Team[] = (data ?? [])
     .map((r: any) => r.teams)
     .filter(Boolean)
     .sort((a: any, b: any) => a.created_at.localeCompare(b.created_at))
-    .map((t: any) => ({ id: t.id, name: t.name, createdAt: t.created_at }))
+    .map((t: any) => ({ id: t.id, name: t.name, createdAt: t.created_at, logoUrl: t.logo_url ?? undefined }))
   _set(`teams:${userId}`, result)
   return result
 }
@@ -816,6 +819,43 @@ export async function cancelInvite(inviteId: string, teamId: string): Promise<vo
 export async function updateTeam(teamId: string, name: string): Promise<void> {
   const userId = await getCurrentUserId()
   const { error } = await supabase.from('teams').update({ name }).eq('id', teamId)
+  if (error) throw error
+  _del(`teams:${userId}`)
+  notify()
+}
+
+const TEAM_LOGO_BUCKET = 'team-logos'
+
+/**
+ * Upload a team logo to Supabase Storage and save its public URL on the team.
+ * Returns the public URL. Owner only (enforced by RLS / storage policies).
+ */
+export async function updateTeamLogo(teamId: string, file: File): Promise<string> {
+  const userId = await getCurrentUserId()
+  const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png'
+  // Unique path per upload so the CDN/public URL changes (avoids stale-cache of the old logo)
+  const path = `${teamId}/${uid()}.${ext}`
+
+  const { error: upErr } = await supabase.storage
+    .from(TEAM_LOGO_BUCKET)
+    .upload(path, file, { upsert: true, contentType: file.type || 'image/png', cacheControl: '3600' })
+  if (upErr) throw upErr
+
+  const { data: pub } = supabase.storage.from(TEAM_LOGO_BUCKET).getPublicUrl(path)
+  const logoUrl = pub.publicUrl
+
+  const { error } = await supabase.from('teams').update({ logo_url: logoUrl }).eq('id', teamId)
+  if (error) throw error
+
+  _del(`teams:${userId}`)
+  notify()
+  return logoUrl
+}
+
+/** Remove a team's logo (clears the column; old file is left in storage). Owner only. */
+export async function removeTeamLogo(teamId: string): Promise<void> {
+  const userId = await getCurrentUserId()
+  const { error } = await supabase.from('teams').update({ logo_url: null }).eq('id', teamId)
   if (error) throw error
   _del(`teams:${userId}`)
   notify()

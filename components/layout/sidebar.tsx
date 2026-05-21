@@ -432,14 +432,19 @@ function SidebarInner() {
                       }}
                       onMouseEnter={e => { if (!isTeamActive) e.currentTarget.style.background = 'rgba(255,255,255,0.06)' }}
                       onMouseLeave={e => { if (!isTeamActive) e.currentTarget.style.background = 'transparent' }}>
-                      <div style={{
-                        width: 22, height: 22, borderRadius: 7, flexShrink: 0,
-                        background: teamPalette(team.name).bg,
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        boxShadow: `0 2px 8px ${teamPalette(team.name).shadow}`,
-                      }}>
-                        <span style={{ fontSize: 11, fontWeight: 800, color: 'white' }}>{(team.name || '?')[0].toUpperCase()}</span>
-                      </div>
+                      {team.logoUrl ? (
+                        <img src={team.logoUrl} alt={team.name}
+                          style={{ width: 22, height: 22, borderRadius: 7, flexShrink: 0, objectFit: 'cover', boxShadow: '0 2px 8px rgba(0,0,0,0.35)', display: 'block' }} />
+                      ) : (
+                        <div style={{
+                          width: 22, height: 22, borderRadius: 7, flexShrink: 0,
+                          background: teamPalette(team.name).bg,
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          boxShadow: `0 2px 8px ${teamPalette(team.name).shadow}`,
+                        }}>
+                          <span style={{ fontSize: 11, fontWeight: 800, color: 'white' }}>{(team.name || '?')[0].toUpperCase()}</span>
+                        </div>
+                      )}
                       <span style={{
                         fontSize: 12.5, fontWeight: 600,
                         color: isTeamActive ? '#7dd3fc' : 'rgba(255,255,255,0.72)',

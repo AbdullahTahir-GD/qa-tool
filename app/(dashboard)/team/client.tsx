@@ -6,11 +6,12 @@ import {
   getMyTeams, createTeam, getTeamMembers, removeTeamMember,
   getTeamInvites, inviteToTeam, cancelInvite, updateTeam,
   getPendingInvitesForMe, acceptInvite, deleteTeam, getSessionUser,
+  updateTeamLogo, removeTeamLogo,
   invalidateCache,
   type Team, type TeamMember, type TeamInvite,
 } from '@/lib/db'
 import { supabase } from '@/lib/supabase'
-import { Users, Plus, X, Mail, Crown, Trash2, Pencil, Check, UserPlus, Shield } from 'lucide-react'
+import { Users, Plus, X, Mail, Crown, Trash2, Pencil, Check, UserPlus, Shield, Camera } from 'lucide-react'
 
 // ── tiny helpers ────────────────────────────────────────────────
 function Avatar({ name, size = 36, gradient = 'linear-gradient(135deg,#0ea5e9,#0284c7)' }: { name: string; size?: number; gradient?: string }) {
@@ -66,9 +67,12 @@ function TeamPageInner() {
   const [acceptingId, setAcceptingId] = useState<string | null>(null)
   const [deletingTeam, setDeletingTeam] = useState(false)
   const [ctxMenu, setCtxMenu]         = useState<CtxMenu | null>(null)
+  const [uploadingLogo, setUploadingLogo] = useState(false)
+  const [logoError, setLogoError]     = useState('')
   const router = useRouter()
   const searchParams = useSearchParams()
   const inviteInputRef = useRef<HTMLInputElement>(null)
+  const logoInputRef = useRef<HTMLInputElement>(null)
 
   const loadTeam = useCallback(async (team: Team) => {
     setActiveTeam(team)
@@ -183,6 +187,37 @@ function TeamPageInner() {
       const ts = await getMyTeams(); setTeams(ts)
       setActiveTeam({ ...activeTeam, name: editName.trim() }); setEditingName(false)
     } finally { setSaving(false) }
+  }
+
+  async function handleLogoChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''   // allow re-selecting the same file later
+    if (!file || !activeTeam) return
+    setLogoError('')
+    if (!file.type.startsWith('image/')) { setLogoError('Please choose an image file.'); return }
+    if (file.size > 2 * 1024 * 1024) { setLogoError('Image must be under 2 MB.'); return }
+    setUploadingLogo(true)
+    try {
+      const url = await updateTeamLogo(activeTeam.id, file)
+      setActiveTeam(prev => prev ? { ...prev, logoUrl: url } : prev)
+      setTeams(prev => prev.map(t => t.id === activeTeam.id ? { ...t, logoUrl: url } : t))
+      window.dispatchEvent(new Event('qaflow:change'))   // refresh sidebar avatar
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Upload failed')
+    } finally { setUploadingLogo(false) }
+  }
+
+  async function handleRemoveLogo() {
+    if (!activeTeam) return
+    setUploadingLogo(true); setLogoError('')
+    try {
+      await removeTeamLogo(activeTeam.id)
+      setActiveTeam(prev => prev ? { ...prev, logoUrl: undefined } : prev)
+      setTeams(prev => prev.map(t => t.id === activeTeam.id ? { ...t, logoUrl: undefined } : t))
+      window.dispatchEvent(new Event('qaflow:change'))
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Failed to remove')
+    } finally { setUploadingLogo(false) }
   }
 
   async function handleAcceptInvite(inv: TeamInvite & { teamName: string }) {
@@ -501,13 +536,37 @@ function TeamPageInner() {
                 {/* Content row */}
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                    {/* Avatar — unique colour per team name */}
+                    {/* Avatar — uploaded logo, or a unique colour per team name. Owners can click to change. */}
                     {(() => {
                       const P=[{bg:'linear-gradient(135deg,#f59e0b,#d97706)',sh:'rgba(245,158,11,0.55)'},{bg:'linear-gradient(135deg,#10b981,#059669)',sh:'rgba(16,185,129,0.55)'},{bg:'linear-gradient(135deg,#f97316,#ea580c)',sh:'rgba(249,115,22,0.55)'},{bg:'linear-gradient(135deg,#ec4899,#db2777)',sh:'rgba(236,72,153,0.55)'},{bg:'linear-gradient(135deg,#14b8a6,#0d9488)',sh:'rgba(20,184,166,0.55)'},{bg:'linear-gradient(135deg,#a78bfa,#7c3aed)',sh:'rgba(167,139,250,0.55)'},{bg:'linear-gradient(135deg,#0ea5e9,#0284c7)',sh:'rgba(14,165,233,0.55)'}]
                       let h=0; for(let i=0;i<activeTeam.name.length;i++) h=activeTeam.name.charCodeAt(i)+((h<<5)-h)
                       const p=P[Math.abs(h)%P.length]
-                      return <div style={{width:42,height:42,borderRadius:12,flexShrink:0,background:p.bg,border:'2px solid rgba(255,255,255,0.35)',boxShadow:`0 3px 14px ${p.sh}`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:17,fontWeight:900,color:'white',letterSpacing:'-0.5px'}}>{(activeTeam.name||'?')[0].toUpperCase()}</div>
+                      return (
+                        <div
+                          onClick={() => { if (isOwner && !uploadingLogo) logoInputRef.current?.click() }}
+                          title={isOwner ? 'Change team logo' : undefined}
+                          style={{ position:'relative', width:42, height:42, flexShrink:0, cursor: isOwner ? 'pointer' : 'default' }}>
+                          {activeTeam.logoUrl ? (
+                            <img src={activeTeam.logoUrl} alt={activeTeam.name}
+                              style={{ width:42, height:42, borderRadius:12, objectFit:'cover', border:'2px solid rgba(255,255,255,0.35)', boxShadow:'0 3px 14px rgba(0,0,0,0.30)', display:'block' }} />
+                          ) : (
+                            <div style={{ width:42, height:42, borderRadius:12, background:p.bg, border:'2px solid rgba(255,255,255,0.35)', boxShadow:`0 3px 14px ${p.sh}`, display:'flex', alignItems:'center', justifyContent:'center', fontSize:17, fontWeight:900, color:'white', letterSpacing:'-0.5px' }}>
+                              {(activeTeam.name||'?')[0].toUpperCase()}
+                            </div>
+                          )}
+                          {isOwner && (
+                            <div style={{ position:'absolute', bottom:-3, right:-3, width:18, height:18, borderRadius:'50%', background:'#0284c7', border:'2px solid white', display:'flex', alignItems:'center', justifyContent:'center', boxShadow:'0 2px 6px rgba(0,0,0,0.3)' }}>
+                              {uploadingLogo
+                                ? <span style={{ width:8, height:8, borderRadius:'50%', border:'2px solid rgba(255,255,255,0.4)', borderTopColor:'white', display:'inline-block', animation:'spin 0.7s linear infinite' }} />
+                                : <Camera size={9} color="white" />}
+                            </div>
+                          )}
+                        </div>
+                      )
                     })()}
+                    {isOwner && (
+                      <input ref={logoInputRef} type="file" accept="image/*" onChange={handleLogoChange} style={{ display:'none' }} />
+                    )}
 
                     {/* Name + role */}
                     <div style={{ minWidth: 0 }}>
@@ -534,9 +593,18 @@ function TeamPageInner() {
                       ) : (
                         <div style={{ fontSize: 16, fontWeight: 800, color: 'white', letterSpacing: '-0.3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{activeTeam.name}</div>
                       )}
-                      <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.60)', marginTop: 3 }}>
+                      <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.60)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 8 }}>
                         Team workspace
+                        {isOwner && activeTeam.logoUrl && !uploadingLogo && (
+                          <button onClick={handleRemoveLogo}
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'rgba(255,255,255,0.75)', fontSize: 11, fontWeight: 600, padding: 0, textDecoration: 'underline', textUnderlineOffset: 2 }}>
+                            Remove logo
+                          </button>
+                        )}
                       </div>
+                      {logoError && (
+                        <div style={{ fontSize: 11, color: '#fecaca', marginTop: 3 }}>{logoError}</div>
+                      )}
                     </div>
                   </div>
 
