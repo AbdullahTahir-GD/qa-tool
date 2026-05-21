@@ -1538,6 +1538,22 @@ export default function ScriptPage() {
     if (runs.length === 0) return
     const { default: jsPDF } = await import('jspdf')
     const doc = new jsPDF({ unit: 'pt', format: 'a4' })
+
+    // Try to embed the Pacifico script font (public/fonts/pacifico.ttf) so the
+    // "Testra" wordmark in the report matches the app brand. Falls back silently.
+    let scriptFont: string | null = null
+    try {
+      const res = await fetch('/fonts/Pacifico-Regular.ttf')
+      if (res.ok) {
+        const bytes = new Uint8Array(await res.arrayBuffer())
+        let bin = ''
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
+        doc.addFileToVFS('Pacifico.ttf', btoa(bin))
+        doc.addFont('Pacifico.ttf', 'Pacifico', 'normal')
+        scriptFont = 'Pacifico'
+      }
+    } catch { /* font missing — keep the bold fallback */ }
+
     const pageW = doc.internal.pageSize.getWidth()
     const pageH = doc.internal.pageSize.getHeight()
     const margin = 40
@@ -1568,9 +1584,9 @@ export default function ScriptPage() {
       doc.text(`Page ${pageNum} of ${total}`, pageW - margin, pageH - 18, { align: 'right' })
     }
 
-    // ── HEADER — clean white with green left accent ──
-    // Top green accent bar
-    doc.setFillColor(22, 163, 74)
+    // ── HEADER — clean white with blue brand accent ──
+    // Top brand accent bar
+    doc.setFillColor(14, 165, 233)
     doc.rect(0, 0, pageW, 5, 'F')
     // White header area
     doc.setFillColor(255, 255, 255)
@@ -1579,17 +1595,23 @@ export default function ScriptPage() {
     doc.setDrawColor(225, 228, 234)
     doc.line(0, 75, pageW, 75)
 
-    // Logo text
-    doc.setFont('helvetica', 'bold')
-    doc.setFontSize(24)
-    doc.setTextColor(22, 163, 74)
-    doc.text('Testra', margin, 36)
+    // Brand wordmark — Pacifico script if embedded, else bold Helvetica
+    if (scriptFont) { doc.setFont(scriptFont, 'normal'); doc.setFontSize(30) }
+    else { doc.setFont('helvetica', 'bold'); doc.setFontSize(24) }
+    doc.setTextColor(14, 165, 233)
+    const brandBaseline = scriptFont ? 40 : 36
+    doc.text('Testra', margin, brandBaseline)
+    const brandW = doc.getTextWidth('Testra')
 
-    // "Test Report" beside logo
-    doc.setFont('helvetica', 'normal')
-    doc.setFontSize(14)
-    doc.setTextColor(100, 110, 130)
-    doc.text('Test Report', margin + 78, 36)
+    // Refined "TEST REPORT" label — thin divider + uppercase, letter-spaced
+    const labelX = margin + brandW + 16
+    doc.setDrawColor(205, 212, 222)
+    doc.setLineWidth(1)
+    doc.line(labelX, 19, labelX, 37)
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(10.5)
+    doc.setTextColor(120, 130, 148)
+    doc.text('TEST REPORT', labelX + 13, 32, { charSpace: 1.7 })
 
     // Meta line
     doc.setFontSize(9)
@@ -1604,10 +1626,10 @@ export default function ScriptPage() {
     // ── OVERALL STATS STRIP ──
     const allSt = sumStats(runs.map(run => runHeaderStatsMap[run.id] ?? computeStats(caseRows, Object.values(resultsMap[run.id] || {}))))
     if (allSt.total > 0) {
-      // Green-tinted strip
-      doc.setFillColor(240, 253, 244)
+      // Brand-neutral strip (light blue tint)
+      doc.setFillColor(241, 248, 254)
       doc.roundedRect(margin, y, tW, 40, 4, 4, 'F')
-      doc.setDrawColor(187, 247, 208)
+      doc.setDrawColor(191, 222, 247)
       doc.roundedRect(margin, y, tW, 40, 4, 4, 'S')
 
       const statItems = [
@@ -1619,6 +1641,11 @@ export default function ScriptPage() {
         { label: 'PASS RATE', value: `${allSt.pct}%`, color: allSt.pct >= 80 ? sCol.pass : allSt.pct >= 50 ? sCol.blocked : sCol.fail },
       ]
       const slotW = tW / statItems.length
+      // Thin dividers between stat slots
+      doc.setDrawColor(214, 230, 246)
+      for (let i = 1; i < statItems.length; i++) {
+        doc.line(margin + slotW * i, y + 8, margin + slotW * i, y + 32)
+      }
       statItems.forEach((s, i) => {
         const cx = margin + slotW * i + slotW / 2
         doc.setFont('helvetica', 'bold')
@@ -1635,8 +1662,8 @@ export default function ScriptPage() {
 
     // ── SECTION LABEL helper ──
     const sectionHeader = (label: string) => {
-      // Green left bar + text
-      doc.setFillColor(22, 163, 74)
+      // Blue brand left bar + text
+      doc.setFillColor(14, 165, 233)
       doc.rect(margin, y + 2, 3, 14, 'F')
       doc.setTextColor(30, 40, 60)
       doc.setFont('helvetica', 'bold')
@@ -1648,17 +1675,17 @@ export default function ScriptPage() {
     // ── RUNS SUMMARY TABLE ──
     sectionHeader('Runs Summary')
 
-    const summaryCols = [30, 110, 140, 38, 38, 46, 46, 67]
+    const summaryCols = [30, 104, 124, 38, 38, 56, 52, 73]
     const summaryHeaders = ['Run', 'Tester', 'Date & Time', 'Pass', 'Fail', 'Blocked', 'Query', 'Pass %']
     const summaryX = (i: number) => margin + summaryCols.slice(0, i).reduce((a, b) => a + b, 0)
 
-    // Table header — green
-    doc.setFillColor(22, 163, 74)
+    // Table header — blue brand
+    doc.setFillColor(2, 132, 199)
     doc.rect(margin, y, tW, 20, 'F')
     doc.setTextColor(255, 255, 255)
     doc.setFont('helvetica', 'bold')
-    doc.setFontSize(8)
-    summaryHeaders.forEach((h, i) => { doc.text(h, summaryX(i) + 5, y + 14) })
+    doc.setFontSize(7.8)
+    summaryHeaders.forEach((h, i) => { doc.text(h.toUpperCase(), summaryX(i) + 5, y + 13.5, { charSpace: 0.3 }) })
     y += 20
 
     // Use already-computed run stats — zero extra work
@@ -1679,12 +1706,14 @@ export default function ScriptPage() {
       doc.setFont('helvetica', 'normal')
       doc.setFontSize(8.5)
 
-      // Mini progress bar under date
+      // Mini progress bar under date — with a track so it reads as a bar
       if (st.total > 0) {
         const barX = summaryX(2) + 5
         const barW = summaryCols[2] - 10
-        const barY = y + 15
+        const barY = y + 15.5
         const barH = 2
+        doc.setFillColor(224, 230, 238)
+        doc.rect(barX, barY, barW, barH, 'F')
         let bx = barX
         ;[{ v: st.pass, c: sCol.pass }, { v: st.fail, c: sCol.fail }, { v: st.blocked, c: sCol.blocked }, { v: st.query, c: sCol.query }].forEach(seg => {
           if (seg.v > 0) {
@@ -1707,7 +1736,7 @@ export default function ScriptPage() {
         else if (i === 6) doc.setTextColor(...sCol.query)
         else if (i === 7) { doc.setTextColor(22, 163, 74); doc.setFont('helvetica', 'bold') }
         else doc.setTextColor(50, 55, 70)
-        doc.text(cell, summaryX(i) + 5, y + 12)
+        doc.text(cell, summaryX(i) + 5, y + 11)
         if (i === 7) doc.setFont('helvetica', 'normal')
       })
       y += 18
@@ -1717,17 +1746,19 @@ export default function ScriptPage() {
     const totDone = totPass + totFail + totBlocked + totQuery
     const totTotal = allSt.total > 0 ? allSt.total : (totDone || 1)
     const totPct = totTotal > 0 ? Math.round((totPass / totTotal) * 100) : 0
-    doc.setFillColor(240, 253, 244)
+    doc.setFillColor(241, 248, 254)
     doc.rect(margin, y, tW, 18, 'F')
-    doc.setDrawColor(187, 247, 208)
+    doc.setDrawColor(191, 222, 247)
     doc.line(margin, y + 18, margin + tW, y + 18)
 
-    // Mini progress bar in totals
+    // Mini progress bar in totals — with a track
     if (totDone > 0) {
       const barX = summaryX(2) + 5
       const barW = summaryCols[2] - 10
-      const barY = y + 15
+      const barY = y + 15.5
       const barH = 2
+      doc.setFillColor(224, 230, 238)
+      doc.rect(barX, barY, barW, barH, 'F')
       let bx = barX
       ;[{ v: totPass, c: sCol.pass }, { v: totFail, c: sCol.fail }, { v: totBlocked, c: sCol.blocked }, { v: totQuery, c: sCol.query }].forEach(seg => {
         if (seg.v > 0) {
@@ -1742,7 +1773,7 @@ export default function ScriptPage() {
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(8.5)
     doc.setTextColor(30, 40, 60)
-    doc.text('Total', summaryX(1) + 5, y + 12)
+    doc.text('Total', summaryX(1) + 5, y + 11)
     const totCells = ['', '', '', String(totPass), String(totFail), String(totBlocked), String(totQuery), `${totPct}%`]
     totCells.forEach((cell, i) => {
       if (!cell) return
@@ -1751,7 +1782,7 @@ export default function ScriptPage() {
       else if (i === 5) doc.setTextColor(...sCol.blocked)
       else if (i === 6) doc.setTextColor(...sCol.query)
       else if (i === 7) doc.setTextColor(22, 163, 74)
-      doc.text(cell, summaryX(i) + 5, y + 12)
+      doc.text(cell, summaryX(i) + 5, y + 11)
     })
     y += 30
 
@@ -1764,25 +1795,38 @@ export default function ScriptPage() {
     const titleColW = Math.max(150, Math.min(250, tW - numCol - 55 * runs.length))
     const runColW = Math.floor((tW - numCol - titleColW) / Math.max(runs.length, 1))
 
-    // Header row — green
-    doc.setFillColor(22, 163, 74)
+    // Header row — blue brand
+    doc.setFillColor(2, 132, 199)
     doc.rect(margin, y, tW, 24, 'F')
     doc.setTextColor(255, 255, 255)
     doc.setFont('helvetica', 'bold')
-    doc.setFontSize(8)
-    doc.text('#', margin + 6, y + 16)
-    doc.text('Test Case', margin + numCol + 6, y + 16)
+    doc.setFontSize(8.2)
+    doc.text('#', margin + 6, y + 16, { charSpace: 0.5 })
+    doc.text('TEST CASE', margin + numCol + 6, y + 16, { charSpace: 0.5 })
     runs.forEach((run, i) => {
       const cx = margin + numCol + titleColW + runColW * i + runColW / 2
+      doc.setFont('helvetica', 'bold')
       doc.setFontSize(8)
       doc.text(`#${run.number}`, cx, y + 10, { align: 'center' })
       doc.setFont('helvetica', 'normal')
       doc.setFontSize(6.5)
-      doc.setTextColor(210, 240, 220)
-      doc.text(run.tester.split(' ')[0].substring(0, 7), cx, y + 20, { align: 'center' })
+      doc.setTextColor(205, 232, 248)
+      // Show the full tester name; only truncate (with …) if it overflows the column
+      let tName = run.tester.replace(/[^\x20-\x7E]/g, '').toUpperCase()
+      const maxW = runColW - 8
+      if (doc.getTextWidth(tName) > maxW) {
+        while (tName.length > 1 && doc.getTextWidth(tName + '…') > maxW) tName = tName.slice(0, -1)
+        tName += '…'
+      }
+      doc.text(tName, cx, y + 20, { align: 'center', charSpace: 0.3 })
       doc.setFont('helvetica', 'bold')
       doc.setTextColor(255, 255, 255)
     })
+    // Column separators (header) — lighter blue on the brand band
+    doc.setDrawColor(120, 190, 230)
+    const headColXs = [margin + numCol, margin + numCol + titleColW]
+    for (let i = 1; i < runs.length; i++) headColXs.push(margin + numCol + titleColW + runColW * i)
+    headColXs.forEach(cx => doc.line(cx, y, cx, y + 24))
     y += 24
 
     caseRowsOnly.forEach((row, idx) => {
@@ -1803,6 +1847,10 @@ export default function ScriptPage() {
       doc.rect(margin, y, tW, rowH, 'F')
       doc.setDrawColor(235, 238, 242)
       doc.line(margin, y + rowH, margin + tW, y + rowH)
+      // Column separators (row)
+      const rowColXs = [margin + numCol, margin + numCol + titleColW]
+      for (let ri = 1; ri < runs.length; ri++) rowColXs.push(margin + numCol + titleColW + runColW * ri)
+      rowColXs.forEach(cx => doc.line(cx, y, cx, y + rowH))
 
       // Row number — vertically centred
       doc.setTextColor(160, 168, 180)
