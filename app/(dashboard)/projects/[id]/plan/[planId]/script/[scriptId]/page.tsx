@@ -156,6 +156,8 @@ type RowItemProps = {
   runs: TestRun[]
   isActiveRow: boolean
   isSelected: boolean
+  isDragging: boolean
+  isDragOver: boolean
   activeRunId: string | null
   resultsMap: Record<string, Record<string, TestResult>>
   editingRowId: string | null
@@ -163,6 +165,7 @@ type RowItemProps = {
   detailRowId: string | null
   onContextMenu: (e: React.MouseEvent, rowId: string) => void
   onRowSelect: (e: React.MouseEvent, rowId: string) => void
+  onRowDragStart: (e: React.MouseEvent, rowId: string) => void
   onCellClick: (runId: string, rowId: string) => void
   onOpenDetail: (rowId: string) => void
   onStartEditing: (rowId: string, title: string) => void
@@ -173,7 +176,7 @@ type RowItemProps = {
   onMenuIcon: (e: React.MouseEvent, rowId: string) => void
 }
 
-const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected, activeRunId, resultsMap, editingRowId, editTitle, detailRowId, onContextMenu, onRowSelect, onCellClick, onOpenDetail, onStartEditing, onEditTitleChange, onEditSave, onEditInsertAbove, onEditCancel, onMenuIcon }: RowItemProps) {
+const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected, isDragging, isDragOver, activeRunId, resultsMap, editingRowId, editTitle, detailRowId, onContextMenu, onRowSelect, onRowDragStart, onCellClick, onOpenDetail, onStartEditing, onEditTitleChange, onEditSave, onEditInsertAbove, onEditCancel, onMenuIcon }: RowItemProps) {
   const isHeading = row.type === 'heading'
   const num = String(idx + 1).padStart(4, '0')
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -184,6 +187,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
     <div
       data-row-id={row.id}
       onContextMenu={e => onContextMenu(e, row.id)}
+      onMouseDown={e => onRowDragStart(e, row.id)}
       onClick={e => {
         e.stopPropagation()
         // Modifier clicks drive multi-selection (headings included).
@@ -200,15 +204,18 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
         width: '100%',
         cursor: isHeading ? 'default' : 'pointer',
         userSelect: 'none', WebkitUserSelect: 'none',
-        background: isSelected
+        background: isDragOver
+          ? 'rgba(14,165,233,0.16)'
+          : isSelected
           ? 'linear-gradient(90deg, rgba(14,165,233,0.16) 0%, rgba(14,165,233,0.07) 100%)'
           : isHeading ? 'var(--bg-base-alt)'
           : isActiveRow ? 'rgba(14,165,233,0.10)' : 'transparent',
         borderLeft: isSelected ? '3px solid var(--accent)'
           : isHeading ? '3px solid var(--text-muted)'
           : isActiveRow ? '3px solid var(--accent)' : '3px solid transparent',
-        boxShadow: isSelected ? 'inset 0 0 0 1px rgba(14,165,233,0.28)' : 'none',
-        transition: 'background 0.12s ease',
+        boxShadow: isDragOver ? 'inset 0 0 0 2px var(--accent)' : isSelected ? 'inset 0 0 0 1px rgba(14,165,233,0.28)' : 'none',
+        opacity: isDragging ? 0.4 : 1,
+        transition: 'background 0.12s ease, opacity 0.12s ease',
       }}
       >
 
@@ -221,6 +228,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
       <div style={{ width: 26, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         {!isHeading && (
           <div
+            data-no-drag
             onClick={e => onMenuIcon(e, row.id)}
             style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 3, borderRadius: 4 }}
             onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-depth)')}
@@ -406,6 +414,8 @@ export default function ScriptPage() {
   const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null)
   const [clipboard, setClipboard] = useState<ClipItem[]>([])
   const [editMenuOpen, setEditMenuOpen] = useState(false)
+  const [draggingRowId, setDraggingRowId] = useState<string | null>(null)
+  const [dragOverRowId, setDragOverRowId] = useState<string | null>(null)
   const selectedRowIdsRef = useRef(selectedRowIds)
   selectedRowIdsRef.current = selectedRowIds
   const lastSelectedRowIdRef = useRef(lastSelectedRowId)
@@ -416,6 +426,7 @@ export default function ScriptPage() {
   const addInputRef = useRef<HTMLInputElement>(null)
   const runHeaderRef = useRef<HTMLDivElement>(null)
   const rowMenuRef = useRef<HTMLDivElement>(null)
+  const rowsScrollRef = useRef<HTMLDivElement>(null)
   // True while a paste is being persisted — pauses the background poll so it can't
   // reload a momentarily-inconsistent row order (new rows inserted, sort_orders not yet normalized).
   const pastingRef = useRef(false)
@@ -1116,6 +1127,91 @@ export default function ScriptPage() {
       .then(() => reorderRows(scriptId, updatedRows))
       .catch(console.error)
       .finally(() => ids.forEach(id => deletingRowIdsRef.current.delete(id)))
+  }, [scriptId, pushUndo])
+
+  // ── Drag-to-reorder rows — SWAP the dragged row with the drop target, with
+  // auto-scroll when the cursor nears the top/bottom edge of the list. ──
+  const startRowDrag = useCallback((e: React.MouseEvent, rowId: string) => {
+    if (e.button !== 0) return
+    const tgt = e.target as HTMLElement
+    if (tgt.closest('input, button, textarea, [data-no-drag]')) return
+    if (editingRowIdRef.current) return   // don't drag while editing a title
+    const startX = e.clientX, startY = e.clientY
+    let dragging = false
+    let lastOver: string | null = null
+    let lastX = e.clientX, lastY = e.clientY
+    let scrollRAF = 0
+    document.documentElement.classList.add('cursor-grabbing')
+
+    const updateOver = () => {
+      const el = document.elementFromPoint(lastX, lastY) as HTMLElement | null
+      const overEl = el?.closest('[data-row-id]') as HTMLElement | null
+      const overId = overEl?.getAttribute('data-row-id') ?? null
+      if (overId !== lastOver) {
+        lastOver = overId
+        setDragOverRowId(overId && overId !== rowId ? overId : null)
+      }
+    }
+
+    // Continuous auto-scroll while hovering near an edge of the scroll container
+    const autoScroll = () => {
+      const sc = rowsScrollRef.current
+      if (dragging && sc) {
+        const rect = sc.getBoundingClientRect()
+        const edge = 64, maxSpeed = 20
+        let scrolled = false
+        if (lastY < rect.top + edge) {
+          sc.scrollTop -= Math.ceil(maxSpeed * Math.min(1, (rect.top + edge - lastY) / edge)); scrolled = true
+        } else if (lastY > rect.bottom - edge) {
+          sc.scrollTop += Math.ceil(maxSpeed * Math.min(1, (lastY - (rect.bottom - edge)) / edge)); scrolled = true
+        }
+        if (scrolled) updateOver()   // content moved under a static cursor — refresh target
+      }
+      scrollRAF = requestAnimationFrame(autoScroll)
+    }
+    scrollRAF = requestAnimationFrame(autoScroll)
+
+    const onMove = (m: MouseEvent) => {
+      lastX = m.clientX; lastY = m.clientY
+      if (!dragging) {
+        if (Math.abs(m.clientX - startX) < 5 && Math.abs(m.clientY - startY) < 5) return
+        dragging = true
+        setDraggingRowId(rowId)
+      }
+      updateOver()
+    }
+    const onUp = () => {
+      cancelAnimationFrame(scrollRAF)
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.documentElement.classList.remove('cursor-grabbing')
+      if (dragging && lastOver && lastOver !== rowId) {
+        const list = rowsRef.current
+        const from = list.findIndex(r => r.id === rowId)
+        const to = list.findIndex(r => r.id === lastOver)
+        if (from >= 0 && to >= 0) {
+          pushUndo('reorder rows')
+          // SWAP: exchange the two rows' positions (others stay put)
+          const next = [...list]
+          ;[next[from], next[to]] = [next[to], next[from]]
+          const renumbered = next.map((r, i) => ({ ...r, order: i }))
+          setRows(renumbered)
+          // Pause the poll + ignore echoes while sort_orders are written
+          pastingRef.current = true
+          reorderRows(scriptId, renumbered)
+            .catch(console.error)
+            .finally(() => setTimeout(() => { pastingRef.current = false }, 350))
+        }
+      }
+      // Suppress the click that follows a real drag so it doesn't select/mark
+      if (dragging) {
+        const blockClick = (ev: MouseEvent) => { ev.stopPropagation(); ev.preventDefault() }
+        document.addEventListener('click', blockClick, { capture: true, once: true })
+      }
+      setDraggingRowId(null); setDragOverRowId(null)
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
   }, [scriptId, pushUndo])
 
   // ── Search ───────────────────────────────────────────────────────────────────
@@ -2046,7 +2142,7 @@ export default function ScriptPage() {
         </div>}
 
         {/* ── Rows ── */}
-        <div style={{ flex: 1, overflowY: 'auto', overflowX: 'auto' }}
+        <div ref={rowsScrollRef} style={{ flex: 1, overflowY: 'auto', overflowX: 'auto' }}
           onScroll={e => { if (runHeaderRef.current) runHeaderRef.current.scrollLeft = (e.currentTarget as HTMLDivElement).scrollLeft }}
           onClick={() => { setActiveRowId(null); setSelectedRowIds(new Set()) }}>
 
@@ -2070,6 +2166,8 @@ export default function ScriptPage() {
               runs={runs}
               isActiveRow={activeRowId === row.id}
               isSelected={selectedRowIds.has(row.id)}
+              isDragging={draggingRowId === row.id}
+              isDragOver={dragOverRowId === row.id}
               activeRunId={activeRunId}
               resultsMap={resultsMap}
               editingRowId={editingRowId}
@@ -2077,6 +2175,7 @@ export default function ScriptPage() {
               detailRowId={detailRowId}
               onContextMenu={handleRowCtxCb}
               onRowSelect={handleRowSelect}
+              onRowDragStart={startRowDrag}
               onCellClick={handleCellClick}
               onOpenDetail={openDetailCb}
               onStartEditing={startEditingRowCb}

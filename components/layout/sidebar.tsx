@@ -262,21 +262,30 @@ function SidebarInner() {
         style={{
           position: 'relative', zIndex: 1,
           padding: '24px 20px 20px',
-          display: 'flex', alignItems: 'center', gap: 14,
+          display: 'flex', alignItems: 'center', gap: 7,
           borderBottom: '1px solid rgba(255,255,255,0.07)',
           flexShrink: 0, cursor: 'pointer',
         }}>
-        <div style={{ position: 'relative', flexShrink: 0 }}>
+        <div style={{ position: 'relative', flexShrink: 0, width: 54, height: 54, borderRadius: 14, overflow: 'hidden' }}>
+          {/* Custom logo (public/testra-logo.png). Falls back to the gradient tile if absent.
+              transform:scale zooms into the circle in case the PNG has transparent padding. */}
+          <img
+            src="/testra-logo.png"
+            alt="Testra"
+            onError={e => {
+              e.currentTarget.style.display = 'none'
+              const f = e.currentTarget.nextElementSibling as HTMLElement | null
+              if (f) f.style.display = 'flex'
+            }}
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', transform: 'scale(1.45)', filter: 'hue-rotate(185deg) saturate(1.15)' }}
+          />
           <div style={{
-            width: 44, height: 44, borderRadius: 13,
+            width: 54, height: 54, borderRadius: 14,
             background: 'linear-gradient(135deg,#f59e0b 0%,#f97316 60%,#ef4444 100%)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            display: 'none', alignItems: 'center', justifyContent: 'center',
             boxShadow: '0 4px 18px rgba(249,115,22,0.55), inset 0 1px 0 rgba(255,255,255,0.22)',
           }}>
-            <span style={{
-              color: 'white', fontWeight: 900, fontSize: 22,
-              letterSpacing: '-1px', lineHeight: 1,
-            }}>T</span>
+            <span style={{ color: 'white', fontWeight: 900, fontSize: 22, letterSpacing: '-1px', lineHeight: 1 }}>T</span>
           </div>
           <div style={{
             position: 'absolute', bottom: 1, right: 1,
@@ -287,7 +296,7 @@ function SidebarInner() {
           }} />
         </div>
         <div>
-          <div style={{ fontWeight: 800, fontSize: 18, color: '#f0f2ff', letterSpacing: '-0.5px', lineHeight: 1.2 }}>Testra</div>
+          <div style={{ fontFamily: "'Pacifico', cursive", fontWeight: 400, fontSize: 24, color: '#f0f2ff', letterSpacing: '0', lineHeight: 1.15 }}>Testra</div>
           <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.28)', letterSpacing: '0.18em', textTransform: 'uppercase', marginTop: 2 }}>QA Platform</div>
         </div>
       </div>

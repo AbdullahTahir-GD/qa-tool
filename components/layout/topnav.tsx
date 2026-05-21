@@ -111,15 +111,29 @@ export function TopnavContent() {
       {/* Mini brand when sidebar closed */}
       {!open && (
         <div style={{ display:'flex', alignItems:'center', gap:8, marginRight:14, paddingRight:14, borderRight:'1px solid var(--border-strong)' }}>
+          <span style={{ width:38, height:38, borderRadius:10, overflow:'hidden', flexShrink:0, display:'inline-block' }}>
+            <img
+              src="/testra-logo.png"
+              alt="Testra"
+              onError={e => {
+                e.currentTarget.style.display = 'none'
+                const parent = e.currentTarget.parentElement as HTMLElement | null
+                const f = parent?.nextElementSibling as HTMLElement | null
+                if (parent) parent.style.display = 'none'
+                if (f) f.style.display = 'flex'
+              }}
+              style={{ width:'100%', height:'100%', objectFit:'contain', display:'block', transform:'scale(1.45)', filter:'hue-rotate(185deg) saturate(1.15)' }}
+            />
+          </span>
           <div style={{
-            width:28, height:28, borderRadius:8, flexShrink:0,
+            width:38, height:38, borderRadius:10, flexShrink:0,
             background:'linear-gradient(135deg,#f59e0b 0%,#f97316 60%,#ef4444 100%)',
-            display:'flex', alignItems:'center', justifyContent:'center',
+            display:'none', alignItems:'center', justifyContent:'center',
             boxShadow:'0 2px 8px rgba(249,115,22,0.50)',
           }}>
             <span style={{ color:'white', fontWeight:900, fontSize:14 }}>T</span>
           </div>
-          <span style={{ fontWeight:800, fontSize:15, color:'var(--text-primary)', letterSpacing:'-0.3px' }}>Testra</span>
+          <span style={{ fontFamily:"'Pacifico', cursive", fontWeight:400, fontSize:18, color:'var(--text-primary)', letterSpacing:'0' }}>Testra</span>
         </div>
       )}
 
