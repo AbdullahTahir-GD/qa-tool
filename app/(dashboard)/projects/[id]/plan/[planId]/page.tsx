@@ -961,9 +961,9 @@ export default function PlanPage() {
               style={{
                 display:'flex', alignItems:'center', gap:10, padding:'12px 18px',
                 background: dragOverFolderId === folder.id
-                  ? 'linear-gradient(90deg, rgba(14,165,233,0.22) 0%, rgba(14,165,233,0.10) 100%)'
-                  : 'linear-gradient(90deg, rgba(14,165,233,0.10) 0%, rgba(14,165,233,0.04) 100%)',
-                border: dragOverFolderId === folder.id ? '1px solid rgba(14,165,233,0.60)' : '1px solid rgba(14,165,233,0.22)',
+                  ? 'linear-gradient(90deg, rgba(14,165,233,0.18) 0%, rgba(14,165,233,0.08) 100%)'
+                  : 'var(--bg-elevated)',
+                border: dragOverFolderId === folder.id ? '1px solid rgba(14,165,233,0.60)' : '1px solid var(--border)',
                 borderLeft:'3px solid #0ea5e9',
                 borderRadius: isCollapsed ? 11 : '11px 11px 0 0',
                 cursor: isFolderDuplicating ? 'wait' : draggingFolderId === folder.id ? 'grabbing' : 'pointer', userSelect:'none',
