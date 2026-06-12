@@ -7,7 +7,7 @@ import {
   getScripts, getRows, saveRow, insertRowBefore, updateRow, deleteRow, reorderRows,
   getTestRuns, saveTestRun, deleteTestRun, updateTestRun,
   getResult, setResult, getResults,
-  getDetail, saveDetail, generateId, computeStats, sumStats, peekCache, invalidateCache,
+  getDetail, saveDetail, generateId, computeStats, computeCombinedStats, peekCache, invalidateCache,
   type Stats, type Script, type TestRow, type TestRun, type TestStatus, type TestResult, type TestCaseDetail
 } from '@/lib/db'
 import { supabase } from '@/lib/supabase'
@@ -136,6 +136,15 @@ function applyStatusChange(s: Stats, prev: TestStatus | undefined, next: TestSta
   done = pass + fail + blocked + query
   const pct = total > 0 ? Math.round((pass / total) * 100) : 0
   return { pass, fail, blocked, query, exclude, done, total, pct }
+}
+
+// Combined (union) stats across runs from the nested resultsMap shape — each test
+// case counts ONCE (latest result across runs wins), so totals never double up
+// when multiple testers/runs cover the same script.
+function combinedStats(caseRows: TestRow[], runs: TestRun[], map: Record<string, Record<string, TestResult>>): Stats {
+  const byRun: Record<string, TestResult[]> = {}
+  runs.forEach(r => { byRun[r.id] = Object.values(map[r.id] || {}) })
+  return computeCombinedStats(caseRows, runs, byRun)
 }
 
 const STATUS_ICONS: Record<TestStatus, { icon: string; color: string }> = {
@@ -391,7 +400,7 @@ export default function ScriptPage() {
       cachedMap[run.id] = peekCache<TestResult[]>(`results:${run.id}`) ?? []
     }
     if (cachedRuns.every(run => !peekCache(`results:${run.id}`))) return null
-    return sumStats(cachedRuns.map(run => computeStats(caseRowsCached, cachedMap[run.id])))
+    return computeCombinedStats(caseRowsCached, cachedRuns, cachedMap)
   })
   // Per-run stats — lets us update allRunsStats in O(1) using applyStatusChange instead of O(runs×rows)
   const [perRunStats, setPerRunStats] = useState<Record<string, Stats>>({})
@@ -439,6 +448,8 @@ export default function ScriptPage() {
   // Refs for surgical stats updates from Realtime
   const rowsRef = useRef(rows)
   rowsRef.current = rows
+  const runsRef = useRef(runs)
+  runsRef.current = runs
   const perRunStatsRef = useRef(perRunStats)
   perRunStatsRef.current = perRunStats
   const allRunsStatsRef = useRef(allRunsStats)
@@ -522,7 +533,7 @@ export default function ScriptPage() {
         const prs: Record<string, Stats> = {}
         rns.forEach(run => { prs[run.id] = computeStats(caseRowsLoaded, Object.values(currentMap[run.id] || {})) })
         setPerRunStats(prs)
-        setAllRunsStats(sumStats(Object.values(prs)))
+        setAllRunsStats(combinedStats(caseRowsLoaded, rns, currentMap))
         if (aRunId) setTopStats(computeStats(caseRowsLoaded, Object.values(currentMap[aRunId] || {})))
         else setTopStats(null)
       } else {
@@ -552,7 +563,7 @@ export default function ScriptPage() {
       const prs: Record<string, Stats> = {}
       rns.forEach(run => { prs[run.id] = computeStats(caseRowsLoaded, Object.values(map[run.id] || {})) })
       setPerRunStats(prs)
-      setAllRunsStats(sumStats(Object.values(prs)))
+      setAllRunsStats(combinedStats(caseRowsLoaded, rns, map))
     } else {
       setPerRunStats({})
       setAllRunsStats(null)
@@ -633,37 +644,29 @@ export default function ScriptPage() {
           // Get old status before patching (for stats delta)
           const prevStatus = resultsMapRef.current[r.run_id]?.[r.row_id]?.status
           const newStatus = r.status
-          // Patch exactly one cell in resultsMap
-          setResultsMap(prev => {
-            const runMap = { ...(prev[r.run_id] ?? {}) }
-            runMap[r.row_id] = { id: r.id, runId: r.run_id, rowId: r.row_id, status: newStatus, comment: r.comment ?? '', bugId: r.bug_id ?? '' }
-            return { ...prev, [r.run_id]: runMap }
-          })
-          // Update stats surgically — only if this is a case row and status actually changed
+          // Patch exactly one cell — build the patched map explicitly so the combined
+          // recompute below sees the new value (resultsMapRef updates on next render)
+          const patchedMap = {
+            ...resultsMapRef.current,
+            [r.run_id]: {
+              ...(resultsMapRef.current[r.run_id] ?? {}),
+              [r.row_id]: { id: r.id, runId: r.run_id, rowId: r.row_id, status: newStatus, comment: r.comment ?? '', bugId: r.bug_id ?? '' },
+            },
+          }
+          setResultsMap(patchedMap)
+          // Update stats — only if this is a case row and status actually changed
           const isCaseRow = rowsRef.current.find(row => row.id === r.row_id)?.type === 'case'
           if (!isCaseRow || prevStatus === newStatus) return
           if (r.run_id === activeRunIdRef.current && topStatsRef.current) {
             setTopStats(applyStatusChange(topStatsRef.current, prevStatus, newStatus))
           }
           const oldRunSt = perRunStatsRef.current[r.run_id]
-          if (oldRunSt && allRunsStatsRef.current) {
-            const newRunSt = applyStatusChange(oldRunSt, prevStatus, newStatus)
-            setPerRunStats(prev => ({ ...prev, [r.run_id]: newRunSt }))
-            setAllRunsStats(prev => {
-              if (!prev) return prev
-              const u = { ...prev,
-                pass: prev.pass - oldRunSt.pass + newRunSt.pass,
-                fail: prev.fail - oldRunSt.fail + newRunSt.fail,
-                blocked: prev.blocked - oldRunSt.blocked + newRunSt.blocked,
-                query: prev.query - oldRunSt.query + newRunSt.query,
-                exclude: prev.exclude - oldRunSt.exclude + newRunSt.exclude,
-                done: prev.done - oldRunSt.done + newRunSt.done,
-                total: prev.total - oldRunSt.total + newRunSt.total,
-              }
-              u.pct = u.total > 0 ? Math.round((u.pass / u.total) * 100) : 0
-              return u
-            })
+          if (oldRunSt) {
+            setPerRunStats(prev => ({ ...prev, [r.run_id]: applyStatusChange(oldRunSt, prevStatus, newStatus) }))
           }
+          // Combined (union) overall stats — each case counts once across runs
+          const caseRowsNow = rowsRef.current.filter(row => row.type === 'case')
+          setAllRunsStats(combinedStats(caseRowsNow, runsRef.current, patchedMap))
         })
       // Run deleted — full reload needed to clear activeRunId if it was deleted
       // Filter by script_id client-side since Realtime only supports single-column filters
@@ -895,7 +898,8 @@ export default function ScriptPage() {
     setActiveRunId(newId)
     setPanelVisible(true)
     setTopStats({ pass:0, fail:0, blocked:0, query:0, exclude:0, done:0, total:caseCount, pct:0 })
-    setAllRunsStats(prev => prev ? { ...prev, total: prev.total + caseCount } : { pass:0, fail:0, blocked:0, query:0, exclude:0, done:0, total:caseCount, pct:0 })
+    // Combined semantics: a new run over the same cases doesn't change the overall total
+    setAllRunsStats(prev => prev ?? { pass:0, fail:0, blocked:0, query:0, exclude:0, done:0, total:caseCount, pct:0 })
     const first = rows.find(r => r.type === 'case')
     if (first) { setActiveRowId(first.id); setPanelComment(''); setPanelBugId('') }
     saveTestRun(planId, scriptId, tester, '', { id: newId, number, date, time }).catch(console.error)
@@ -968,7 +972,7 @@ export default function ScriptPage() {
       const runStats = computeStats(caseRows, Object.values(updatedRunMap))
       setTopStats(runStats)
       setPerRunStats(prev => ({ ...prev, [runId]: runStats }))
-      setAllRunsStats(sumStats(runs.map(run => computeStats(caseRows, Object.values(updatedMap[run.id] || {})))))
+      setAllRunsStats(combinedStats(caseRows, runs, updatedMap))
       // Persist each (preserving any existing comment/bug per row)
       selectedCaseIds.forEach(id => {
         const ex = resultsMap[runId]?.[id]
@@ -994,26 +998,13 @@ export default function ScriptPage() {
     // 2. Optimistic topStats update — instant, computed locally
     if (topStats) setTopStats(applyStatusChange(topStats, prevStatus, status))
 
-    // 3. Optimistic allRunsStats — O(1) delta using perRunStats, no row iteration
+    // 3. Per-run stats keep the O(1) delta; overall stats use the combined (union)
+    // recompute so a case marked in any run counts exactly once across runs.
     const oldRunSt = perRunStats[runId]
-    if (oldRunSt && allRunsStats) {
-      const newRunSt = applyStatusChange(oldRunSt, prevStatus, status)
-      setPerRunStats(prev => ({ ...prev, [runId]: newRunSt }))
-      const newAll = { ...allRunsStats,
-        pass: allRunsStats.pass - oldRunSt.pass + newRunSt.pass,
-        fail: allRunsStats.fail - oldRunSt.fail + newRunSt.fail,
-        blocked: allRunsStats.blocked - oldRunSt.blocked + newRunSt.blocked,
-        query: allRunsStats.query - oldRunSt.query + newRunSt.query,
-        exclude: allRunsStats.exclude - oldRunSt.exclude + newRunSt.exclude,
-        done: allRunsStats.done - oldRunSt.done + newRunSt.done,
-        total: allRunsStats.total - oldRunSt.total + newRunSt.total,
-      }
-      newAll.pct = newAll.total > 0 ? Math.round((newAll.pass / newAll.total) * 100) : 0
-      setAllRunsStats(newAll)
-    } else {
-      // Fallback: full recompute (only on first mark before perRunStats is populated)
-      setAllRunsStats(sumStats(runs.map(run => computeStats(caseRows, Object.values(updatedMap[run.id] || {})))))
+    if (oldRunSt) {
+      setPerRunStats(prev => ({ ...prev, [runId]: applyStatusChange(oldRunSt, prevStatus, status) }))
     }
+    setAllRunsStats(combinedStats(caseRows, runs, updatedMap))
 
     // 4. Advance to next case — instant
     const idx = caseRows.findIndex(r => r.id === rowId)
@@ -1624,7 +1615,9 @@ export default function ScriptPage() {
     y = 90
 
     // ── OVERALL STATS STRIP ──
-    const allSt = sumStats(runs.map(run => runHeaderStatsMap[run.id] ?? computeStats(caseRows, Object.values(resultsMap[run.id] || {}))))
+    // Combined (union) across runs — each test case counts once, so two testers
+    // splitting 180 cases reports 180 total / 100% pass, never 360.
+    const allSt = combinedStats(caseRows, runs, resultsMap)
     if (allSt.total > 0) {
       // Brand-neutral strip (light blue tint)
       doc.setFillColor(241, 248, 254)
@@ -1691,10 +1684,8 @@ export default function ScriptPage() {
     // Use already-computed run stats — zero extra work
     const runStatsMap = runHeaderStatsMap
 
-    let totPass = 0, totFail = 0, totBlocked = 0, totQuery = 0
     runs.forEach((run, idx) => {
       const st = runStatsMap[run.id]
-      totPass += st.pass; totFail += st.fail; totBlocked += st.blocked; totQuery += st.query
       const bg: [number, number, number] = idx % 2 === 0 ? [255, 255, 255] : [248, 250, 253]
       doc.setFillColor(...bg)
       doc.rect(margin, y, tW, 18, 'F')
@@ -1742,10 +1733,10 @@ export default function ScriptPage() {
       y += 18
     })
 
-    // Totals row
-    const totDone = totPass + totFail + totBlocked + totQuery
-    const totTotal = allSt.total > 0 ? allSt.total : (totDone || 1)
-    const totPct = totTotal > 0 ? Math.round((totPass / totTotal) * 100) : 0
+    // Totals row — combined (union) across runs: each case counts once, latest result wins
+    const totPass = allSt.pass, totFail = allSt.fail, totBlocked = allSt.blocked, totQuery = allSt.query
+    const totDone = allSt.done
+    const totPct = allSt.pct
     doc.setFillColor(241, 248, 254)
     doc.rect(margin, y, tW, 18, 'F')
     doc.setDrawColor(191, 222, 247)
@@ -1773,7 +1764,7 @@ export default function ScriptPage() {
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(8.5)
     doc.setTextColor(30, 40, 60)
-    doc.text('Total', summaryX(1) + 5, y + 11)
+    doc.text('Total (combined)', summaryX(1) + 5, y + 11)
     const totCells = ['', '', '', String(totPass), String(totFail), String(totBlocked), String(totQuery), `${totPct}%`]
     totCells.forEach((cell, i) => {
       if (!cell) return
@@ -2459,7 +2450,7 @@ export default function ScriptPage() {
                           const runStats = computeStats(caseRows, Object.values(updatedRunMap))
                           setTopStats(runStats)
                           setPerRunStats(prev => ({ ...prev, [runId]: runStats }))
-                          setAllRunsStats(sumStats(runs.map(run => computeStats(caseRows, Object.values(updatedMap[run.id] || {})))))
+                          setAllRunsStats(combinedStats(caseRows, runs, updatedMap))
                           selectedCaseIds.forEach(id => {
                             const ex = resultsMap[runId]?.[id]
                             setResult(runId, id, 'not_run', ex?.comment || '', ex?.bugId || '').catch(console.error)
@@ -2474,9 +2465,7 @@ export default function ScriptPage() {
                         delete updatedMap[runId][rowId]
                         setResultsMap(updatedMap)
                         if (topStats) setTopStats(applyStatusChange(topStats, prevStatus, 'not_run'))
-                        setAllRunsStats(sumStats(runs.map(run =>
-                          computeStats(caseRows, Object.values(updatedMap[run.id] || {}))
-                        )))
+                        setAllRunsStats(combinedStats(caseRows, runs, updatedMap))
                         setResult(runId, rowId, 'not_run', getPanelComment(), getPanelBugId()).catch(console.error)
                       }}
                       style={{ width:'100%', padding:'7px', background:'transparent', color:'#f87171', border:'1px dashed rgba(239,68,68,0.4)', borderRadius:7, fontSize:11, fontWeight:600, cursor:'pointer', letterSpacing:'0.04em', transition:'all 0.13s' }}

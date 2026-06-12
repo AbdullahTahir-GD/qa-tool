@@ -5,7 +5,7 @@ import { useParams, useRouter } from 'next/navigation'
 import {
   getProjects, getProjectById, getPlans, savePlan, getFolders, saveFolder, deleteFolder, updateFolder,
   getScripts, saveScript, deleteScript, updateScript, duplicateScript, duplicateFolder,
-  getTestRuns, getRows, getResults, computeStats, sumStats, peekCache, invalidateCache,
+  getTestRuns, getRows, getResults, computeCombinedStats, sumStats, peekCache, invalidateCache,
   saveRow, generateId, getMyTeams, getTeamProjects,
   type Project, type TestPlan, type Folder, type Script, type TestRun, type TestRow, type TestResult, type Stats
 } from '@/lib/db'
@@ -178,11 +178,8 @@ export default function PlanPage() {
         // New script — rows are pre-populated in cache by _dupScript; no results yet
         const cachedRows = peekCache<TestRow[]>(`rows:${sc.id}`) ?? []
         const caseRowsSc = cachedRows.filter(rw => rw.type === 'case')
-        if (currentRuns.length === 0) {
-          newSStats[sc.id] = { ...zeroStats(), total: caseRowsSc.length }
-        } else {
-          newSStats[sc.id] = sumStats(currentRuns.map(() => computeStats(caseRowsSc, [])))
-        }
+        // Combined semantics: each case counts once regardless of how many runs exist
+        newSStats[sc.id] = { ...zeroStats(), total: caseRowsSc.length }
       }
     }
 
@@ -231,7 +228,9 @@ export default function PlanPage() {
       const caseRowsSc = scriptRowsMap[sc.id].filter(rw => rw.type === 'case')
       const scriptRuns = scriptRunsMap[sc.id] ?? []
       if (scriptRuns.length === 0) { sStats[sc.id] = { ...zeroStats(), total: caseRowsSc.length }; continue }
-      sStats[sc.id] = sumStats(scriptRuns.map(run => computeStats(caseRowsSc, runResultsMap[run.id])))
+      // Combined (union) across runs — each case counts once, latest result wins.
+      // Two testers splitting 180 cases = 180 total, not 360.
+      sStats[sc.id] = computeCombinedStats(caseRowsSc, scriptRuns, runResultsMap)
     }
 
     // Compute folder stats by summing their scripts — zero extra queries

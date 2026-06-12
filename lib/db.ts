@@ -666,6 +666,28 @@ export function computeStats(caseRows: TestRow[], results: TestResult[]): Stats 
   return { pass, fail, blocked, query, exclude, done, total, pct }
 }
 
+/**
+ * Combined (union) stats across runs — each test case counts ONCE.
+ * For every case, the latest recorded (non-not_run) result across the runs wins,
+ * so two testers splitting 180 cases shows 180 total, not 360.
+ * `runsInOrder` must be chronological (oldest first) so later runs override.
+ */
+export function computeCombinedStats(
+  caseRows: TestRow[],
+  runsInOrder: { id: string }[],
+  resultsByRun: Record<string, TestResult[] | undefined>
+): Stats {
+  const effective = new Map<string, TestStatus>()
+  for (const run of runsInOrder) {
+    for (const r of resultsByRun[run.id] ?? []) {
+      if (r.status && r.status !== 'not_run') effective.set(r.rowId, r.status)
+    }
+  }
+  const merged: TestResult[] = []
+  effective.forEach((status, rowId) => merged.push({ id: '', runId: '', rowId, status, comment: '', bugId: '' }))
+  return computeStats(caseRows, merged)
+}
+
 export function sumStats(statsArray: Stats[]): Stats {
   let pass=0, fail=0, blocked=0, query=0, exclude=0, done=0, total=0
   for (const s of statsArray) {
