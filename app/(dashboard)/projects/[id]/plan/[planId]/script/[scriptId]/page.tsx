@@ -184,11 +184,17 @@ const SP_CSS = `
 .sp-down{ display:inline-block }
 .sp-report:hover .sp-down{ animation:sp-bounce .7s ease-in-out infinite }
 
-/* script name pill: live dot + light sweep */
-.sp-name{ position:relative; overflow:hidden }
+/* script name pill: live dot, static glossy top highlight, and a light sweep that
+   plays once on load and again on hover (not looped, so it can never sit frozen mid-way) */
+.sp-name{ position:relative; overflow:hidden; isolation:isolate }
+.sp-name::before{ content:''; position:absolute; left:0; right:0; top:0; height:50%; pointer-events:none;
+  background:linear-gradient(180deg, rgba(255,255,255,.10), transparent) }
 .sp-name::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:45%; pointer-events:none;
-  background:linear-gradient(105deg, transparent, rgba(255,255,255,.35), transparent); transform:translateX(-130%);
-  animation:sp-sweep 7s ease-in-out 1.5s infinite }
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.35), transparent); transform:translateX(-160%);
+  will-change:transform; animation:sp-glint 1.3s cubic-bezier(.4,0,.2,1) 1.2s 1 backwards }
+.sp-name:hover::after{ animation:sp-glint-h 1s cubic-bezier(.4,0,.2,1) 1 }
+@keyframes sp-glint{ from{ transform:translateX(-160%) } to{ transform:translateX(360%) } }
+@keyframes sp-glint-h{ from{ transform:translateX(-160%) } to{ transform:translateX(360%) } }
 .sp-live::after{ content:''; position:absolute; inset:-1px; border-radius:50%; border:1.5px solid #0ea5e9; pointer-events:none;
   animation:sp-ping 2.4s cubic-bezier(0,0,.2,1) infinite }
 
