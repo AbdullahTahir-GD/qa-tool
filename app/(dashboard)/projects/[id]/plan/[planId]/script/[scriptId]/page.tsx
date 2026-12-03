@@ -12,6 +12,8 @@ import {
 } from '@/lib/db'
 import { supabase } from '@/lib/supabase'
 import { readSharedClipboard, writeSharedClipboard, clearSharedClipboard, subscribeSharedClipboard } from '@/lib/row-clipboard'
+import { GenerateCasesModal, type AiInsertPosition } from '@/components/ai/generate-cases-modal'
+import { AiGenerateButton } from '@/components/ai/ai-icon'
 import { useSidebar } from '@/components/providers/sidebar-context'
 
 // ── DetailPanel ─────────────────────────────────────────────────────────────
@@ -424,6 +426,7 @@ export default function ScriptPage() {
   const [lastSelectedRowId, setLastSelectedRowId] = useState<string | null>(null)
   const [clipboard, setClipboard] = useState<ClipItem[]>([])
   const [editMenuOpen, setEditMenuOpen] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
   const [draggingRowId, setDraggingRowId] = useState<string | null>(null)
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null)
   const selectedRowIdsRef = useRef(selectedRowIds)
@@ -1318,6 +1321,40 @@ export default function ScriptPage() {
     })()
   }, [scriptId, pushUndo])
 
+  // ── Insert AI-generated one-line test cases (end / after / before the selected row) ──
+  // Same insert + persist flow as pasteRows, but never touches the clipboard.
+  const insertAiCases = useCallback((titles: string[], position: AiInsertPosition) => {
+    if (titles.length === 0) return
+    const list = rowsRef.current
+    const target = activeRowIdRef.current
+    const idx = target ? list.findIndex(r => r.id === target) : -1
+    const insertAt = position === 'end' || idx < 0 ? list.length : position === 'after' ? idx + 1 : idx
+    pushUndo(`add ${titles.length} AI case${titles.length > 1 ? 's' : ''}`)
+    const newRows: TestRow[] = titles.map(t => ({
+      id: generateId(), scriptId, order: 0, type: 'case', number: '', title: t,
+    }))
+    const merged = [...list.slice(0, insertAt), ...newRows, ...list.slice(insertAt)]
+    const renumbered = merged.map((r, i) => ({ ...r, order: i }))
+
+    setRows(renumbered)
+    setSelectedRowIds(new Set(newRows.map(r => r.id)))
+    setLastSelectedRowId(newRows[newRows.length - 1].id)
+    setActiveRowId(newRows[newRows.length - 1].id)
+
+    pastingRef.current = true
+    ;(async () => {
+      try {
+        await Promise.all(newRows.map(r => saveRow(scriptId, r.title, r.number, r.type, { id: r.id, order: r.order })))
+        await reorderRows(scriptId, renumbered)
+      } catch (err) { console.error('insertAiCases:', err) }
+      finally { pastingRef.current = false }
+    })()
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-row-id="${newRows[0].id}"]`) as HTMLElement | null
+      if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+  }, [scriptId, pushUndo])
+
   // Undo — restore the most recent snapshot and reconcile the DB (re-insert deleted
   // rows with their details, drop added rows, revert edits, fix ordering).
   const applyUndo = useCallback(() => {
@@ -2022,6 +2059,16 @@ export default function ScriptPage() {
               </div>
             )
           })()}
+
+          {/* ── Generate test cases with AI ── */}
+          <AiGenerateButton onClick={() => { setEditMenuOpen(false); setAiOpen(true) }} />
+          <GenerateCasesModal
+            open={aiOpen}
+            onClose={() => setAiOpen(false)}
+            existingTitles={aiOpen ? rows.filter(r => r.type === 'case' && r.title.trim()).map(r => r.title.trim()) : []}
+            targetLabel={aiOpen && activeRowId ? (() => { const r = rows.find(x => x.id === activeRowId); return r ? (r.title.trim() || '(blank row)') : null })() : null}
+            onAdd={insertAiCases}
+          />
 
           {/* ── Stats chips ── */}
           {allRunsStats && (
