@@ -11,6 +11,7 @@ import {
   type Stats, type Script, type TestRow, type TestRun, type TestStatus, type TestResult, type TestCaseDetail
 } from '@/lib/db'
 import { supabase } from '@/lib/supabase'
+import { readSharedClipboard, writeSharedClipboard, clearSharedClipboard, subscribeSharedClipboard } from '@/lib/row-clipboard'
 import { useSidebar } from '@/components/providers/sidebar-context'
 
 // ── DetailPanel ─────────────────────────────────────────────────────────────
@@ -431,6 +432,16 @@ export default function ScriptPage() {
   lastSelectedRowIdRef.current = lastSelectedRowId
   const clipboardRef = useRef(clipboard)
   clipboardRef.current = clipboard
+
+  // ── Cross-script clipboard — pick up rows copied in another script / tab ──
+  useEffect(() => {
+    let alive = true
+    readSharedClipboard().then(items => {
+      if (alive && items.length > 0 && clipboardRef.current.length === 0) setClipboard(items)
+    })
+    const unsubscribe = subscribeSharedClipboard(items => { if (alive) setClipboard(items) })
+    return () => { alive = false; unsubscribe() }
+  }, [])
 
   const addInputRef = useRef<HTMLInputElement>(null)
   const runHeaderRef = useRef<HTMLDivElement>(null)
@@ -1262,6 +1273,7 @@ export default function ScriptPage() {
       return { type: r.type, number: r.number, title: r.title, detail }
     }))
     setClipboard(items)
+    writeSharedClipboard(items) // make the copy available in other scripts too
   }, [])
 
   // ── Paste copied rows after/before a target row, renumber, persist ───────────
@@ -1285,6 +1297,7 @@ export default function ScriptPage() {
     setLastSelectedRowId(newRows[newRows.length - 1].id)
     setActiveRowId(newRows[newRows.length - 1].id)
     setClipboard([])   // consume the clipboard so the Paste options disappear
+    clearSharedClipboard() // …in every script, not just this one
     setEditMenuOpen(false)
     setRowMenu(null)
 
