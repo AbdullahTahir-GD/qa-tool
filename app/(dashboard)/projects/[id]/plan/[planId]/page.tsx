@@ -16,16 +16,41 @@ import { Home, ChevronDown, ChevronRight, Plus, FolderOpen, FileText, Upload, Se
 
 const C = { pass:'#22c55e', fail:'#ef4444', blocked:'#f59e0b', query:'#38bdf8' }
 
+// Number that eases to its new value (e.g. 0 → 5005 when stats load)
+function CountUp({ value }: { value: number }) {
+  const [shown, setShown] = useState(value)
+  const prevRef = useRef(value)
+  useEffect(() => {
+    const from = prevRef.current, to = value
+    prevRef.current = value
+    if (from === to) return
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { setShown(to); return }
+    const start = performance.now(), dur = 700
+    let raf = 0
+    const tick = (t: number) => {
+      const k = Math.min(1, (t - start) / dur)
+      const eased = 1 - Math.pow(1 - k, 3)
+      setShown(Math.round(from + (to - from) * eased))
+      if (k < 1) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [value])
+  return <>{shown}</>
+}
+
 function MiniBar({ pass,fail,blocked,query,total }: { pass:number; fail:number; blocked:number; query:number; total:number }) {
-  if (!total) return <div style={{ width:120, height:5, background:'var(--border-track)', borderRadius:3 }} />
   const rest = total - pass - fail - blocked - query
+  const filled = total ? Math.max(0, Math.min(1, (total - Math.max(0, rest)) / total)) : 0
   return (
-    <div style={{ width:120, height:5, borderRadius:3, overflow:'hidden', display:'flex' }}>
-      {pass>0    && <div style={{ flex:pass,    background:C.pass }} />}
-      {fail>0    && <div style={{ flex:fail,    background:C.fail }} />}
-      {blocked>0 && <div style={{ flex:blocked, background:C.blocked }} />}
-      {query>0   && <div style={{ flex:query,   background:C.query }} />}
-      {rest>0    && <div style={{ flex:rest,    background:'var(--border-track)' }} />}
+    <div className={`tp-bar${total > 0 && rest <= 0 ? ' is-full' : ''}`}>
+      {/* the filled part grows smoothly; segments keep their pass/fail/blocked/query proportions */}
+      <div className="tp-bar-fill" style={{ width: `${filled * 100}%` }}>
+        {pass>0    && <div className="tp-seg" style={{ flex:pass,    background:'linear-gradient(180deg,#4ade80,#16a34a)' }} />}
+        {fail>0    && <div className="tp-seg" style={{ flex:fail,    background:'linear-gradient(180deg,#f87171,#dc2626)' }} />}
+        {blocked>0 && <div className="tp-seg" style={{ flex:blocked, background:'linear-gradient(180deg,#fbbf24,#d97706)' }} />}
+        {query>0   && <div className="tp-seg" style={{ flex:query,   background:'linear-gradient(180deg,#7dd3fc,#0ea5e9)' }} />}
+      </div>
     </div>
   )
 }
@@ -47,20 +72,135 @@ function StatBlock({ pass, fail, blocked, query, done, total, pct }:
           )}
           <div style={{ display:'flex', flexDirection:'column', alignItems:'center', width:54, flexShrink:0 }}>
             <span style={{ fontSize:10, fontWeight:600, textTransform:'uppercase', letterSpacing:'0.06em', color:'var(--text-muted)', lineHeight:1, marginBottom:3 }}>{s.label}</span>
-            <span style={{ fontSize:15, fontWeight:800, color:s.color, lineHeight:1 }}>{s.value}</span>
+            <span className={`tp-num${s.value === 0 ? ' is-zero' : ''}`} style={{ fontSize:15, fontWeight:800, color:s.color, lineHeight:1, ['--tp-c' as string]: s.color }}><CountUp value={s.value} /></span>
           </div>
         </div>
       ))}
       <div style={{ margin:'0 14px', flexShrink:0 }}>
         <MiniBar pass={pass} fail={fail} blocked={blocked} query={query} total={total} />
       </div>
-      <div style={{ display:'flex', flexDirection:'column', alignItems:'center', flexShrink:0, width:72 }}>
+      <div style={{ display:'flex', flexDirection:'column', alignItems:'center', flexShrink:0, width:96 }}>
         <span style={{ fontSize:10, fontWeight:600, textTransform:'uppercase', letterSpacing:'0.06em', color:'var(--text-muted)', lineHeight:1, marginBottom:3 }}>Done</span>
-        <span style={{ fontSize:13, fontWeight:700, color:'var(--text-primary)', lineHeight:1 }}>{done}/{total} <span style={{ fontSize:11, fontWeight:500, color:'var(--text-secondary)' }}>{pct}%</span></span>
+        <span className="tp-num" style={{ fontSize:13, fontWeight:700, color:'var(--text-primary)', lineHeight:1, whiteSpace:'nowrap' }}><CountUp value={done} />/{total} <span className={`tp-pct${total > 0 && pct >= 100 ? ' is-done' : pct > 0 ? ' is-on' : ''}`}>{total > 0 && pct >= 100 ? '✓ ' : ''}{pct}%</span></span>
       </div>
     </div>
   )
 }
+
+// ── Visual polish for this page (styling only; all behaviour lives in the JSX handlers) ──
+const TP_CSS = `
+/* top bar: gradient accent along the top edge (static, so the bar isn't repainted every frame) */
+.tp-topbar{ position:relative }
+.tp-topbar::before{
+  content:''; position:absolute; inset:-3px -1px auto -1px; height:calc(100% + 4px); border-radius:12px; pointer-events:none;
+  background:linear-gradient(90deg,#0ea5e9,#6366f1,#a855f7,#22d3ee);
+  -webkit-mask:linear-gradient(#000 0 0) top/100% 3px no-repeat; mask:linear-gradient(#000 0 0) top/100% 3px no-repeat;
+}
+.tp-home svg{ transition:transform .3s cubic-bezier(.3,1.6,.5,1) }
+.tp-home:hover svg{ transform:translateY(-1px) scale(1.12) }
+
+/* overall stats: soft gradient outline */
+.tp-overall{ position:relative }
+.tp-overall::before{
+  content:''; position:absolute; inset:-1px; border-radius:9px; padding:1px; pointer-events:none;
+  background:linear-gradient(120deg, rgba(14,165,233,.55), rgba(99,102,241,.25) 40%, transparent 70%, rgba(168,85,247,.35));
+  -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite:xor;
+          mask:linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+/* buttons */
+.tp-btn-ghost svg:first-child{ transition:transform .3s cubic-bezier(.3,1.6,.5,1) }
+.tp-btn-ghost:not(.is-off):hover svg:first-child{ transform:rotate(90deg) }
+.tp-btn-primary{ position:relative; overflow:hidden }
+.tp-btn-primary:not(.is-off)::after{
+  content:''; position:absolute; top:0; bottom:0; left:0; width:60%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.38), transparent);
+  transform:translateX(-160%); animation:tp-sheen 4.5s ease-in-out infinite;
+}
+.tp-btn-primary:not(.is-off):hover::after{ animation-duration:1.3s }
+
+/* empty state icon floats */
+.tp-empty-icon{ animation:tp-float 3.2s ease-in-out infinite }
+
+/* folders + script rows ease in */
+.tp-folder{ animation:tp-in .45s cubic-bezier(.22,1,.36,1) backwards }
+.tp-srow-wrap{ animation:tp-in-x .4s cubic-bezier(.22,1,.36,1) backwards }
+
+.tp-fhead{ position:relative; transition:background .12s, border-color .12s, box-shadow .25s !important }
+.tp-fhead:hover{ box-shadow:0 6px 22px rgba(14,165,233,.12), 0 1px 0 rgba(255,255,255,.03) inset }
+.tp-chev-ico{ display:block; transition:transform .28s cubic-bezier(.3,1.4,.5,1) }
+.tp-fhead.is-open .tp-chev-ico{ transform:rotate(90deg) }
+.tp-ficon{
+  width:26px; height:26px; border-radius:8px; flex-shrink:0; display:flex; align-items:center; justify-content:center;
+  background:linear-gradient(135deg,#38bdf8,#0284c7 55%,#6366f1);
+  box-shadow:0 3px 10px rgba(14,165,233,.35), inset 0 1px 0 rgba(255,255,255,.25);
+  transition:transform .3s cubic-bezier(.3,1.6,.5,1), box-shadow .3s;
+}
+.tp-fhead:hover .tp-ficon{ transform:rotate(-7deg) scale(1.08); box-shadow:0 5px 16px rgba(14,165,233,.5), inset 0 1px 0 rgba(255,255,255,.25) }
+
+.tp-srow{ position:relative }
+.tp-srow::before{
+  content:''; position:absolute; left:-3px; top:0; bottom:0; width:3px; pointer-events:none;
+  background:linear-gradient(180deg,#38bdf8,#6366f1); transform:scaleY(0); transition:transform .25s cubic-bezier(.22,1,.36,1);
+}
+.tp-srow:hover::before, .tp-srow.is-over::before{ transform:scaleY(1) }
+.tp-sicon{
+  width:24px; height:24px; border-radius:7px; flex-shrink:0; display:flex; align-items:center; justify-content:center;
+  background:rgba(14,165,233,.10); border:1px solid rgba(14,165,233,.22);
+  transition:transform .3s cubic-bezier(.3,1.6,.5,1), background .2s, box-shadow .2s;
+}
+.tp-srow:hover .tp-sicon{ transform:scale(1.1) rotate(-5deg); background:rgba(14,165,233,.18); box-shadow:0 3px 10px rgba(14,165,233,.25) }
+
+.tp-addscript-ico{
+  width:18px; height:18px; border-radius:6px; display:inline-flex; align-items:center; justify-content:center;
+  border:1px dashed currentColor; opacity:.8; transition:transform .3s cubic-bezier(.3,1.6,.5,1), background .2s;
+}
+.tp-addscript:hover .tp-addscript-ico{ transform:rotate(90deg); background:rgba(14,165,233,.12); border-style:solid }
+
+/* stat numbers */
+.tp-num{ --tp-c:transparent; display:inline-block; font-variant-numeric:tabular-nums }
+.tp-num:not(.is-zero){ text-shadow:0 0 14px color-mix(in srgb, var(--tp-c) 45%, transparent) }
+.tp-num.is-zero{ opacity:.4 }
+.tp-pct{
+  display:inline-block; margin-left:2px; padding:1px 5px; border-radius:99px; font-size:10px; font-weight:700; vertical-align:1px;
+  background:var(--bg-hover); color:var(--text-secondary);
+}
+.tp-pct.is-on{ background:rgba(14,165,233,.13); color:#0ea5e9 }
+.tp-pct.is-done{ background:rgba(34,197,94,.15); color:#22c55e; box-shadow:0 0 10px rgba(34,197,94,.25) }
+
+/* progress bar */
+.tp-bar{
+  position:relative; width:120px; height:6px; border-radius:99px; overflow:hidden;
+  background:var(--border-track); box-shadow:inset 0 1px 2px rgba(0,0,0,.25);
+}
+.tp-bar-fill{
+  position:relative; display:flex; gap:1px; height:100%; border-radius:99px; overflow:hidden;
+  transform-origin:left center; transition:width .9s cubic-bezier(.22,1,.36,1);
+  animation:tp-grow 1s cubic-bezier(.22,1,.36,1) backwards;
+}
+.tp-bar-fill::after{
+  content:''; position:absolute; top:0; bottom:0; left:0; width:45%; pointer-events:none;
+  background:linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent);
+  transform:translateX(-120%); animation:tp-shine 5s ease-in-out 1s infinite;
+}
+.tp-seg{ height:100%; min-width:2px }
+.tp-bar.is-full{ box-shadow:inset 0 1px 2px rgba(0,0,0,.2), 0 0 10px rgba(34,197,94,.35) }
+
+html.qf-light .tp-bar{ box-shadow:inset 0 1px 2px rgba(15,23,42,.08) }
+html.qf-light .tp-fhead:hover{ box-shadow:0 6px 20px rgba(14,165,233,.14) }
+html.qf-light .tp-num:not(.is-zero){ text-shadow:none }
+
+@keyframes tp-flow{ to{ background-position:200% 0 } }
+@keyframes tp-sheen{ 0%,60%{ transform:translateX(-160%) } 85%,100%{ transform:translateX(260%) } }
+@keyframes tp-float{ 0%,100%{ transform:translateY(0) } 50%{ transform:translateY(-5px) } }
+@keyframes tp-in{ from{ opacity:0; transform:translateY(8px) } }
+@keyframes tp-in-x{ from{ opacity:0; transform:translateX(-8px) } }
+@keyframes tp-grow{ from{ transform:scaleX(0) } }
+@keyframes tp-shine{ 0%,55%{ transform:translateX(-120%) } 85%,100%{ transform:translateX(260%) } }
+@media (prefers-reduced-motion: reduce){
+  .tp-root *, .tp-root *::before, .tp-root *::after{ animation:none !important; transition:none !important }
+}
+`
 
 // Simple toast
 function Toast({ msg, onDone }: { msg: string; onDone: () => void }) {
@@ -796,23 +936,24 @@ export default function PlanPage() {
   // planStats is now computed in reload() as state
 
   return (
-    <div style={{ width: '100%' }}>
+    <div className="tp-root" style={{ width: '100%' }}>
+      <style>{TP_CSS}</style>
 
       {/* Toast */}
       {toast && <Toast msg={toast} onDone={() => setToast(null)} />}
 
       {/* ── Top action bar ── */}
-      <div style={{
+      <div className="tp-topbar" style={{
         display:'flex', alignItems:'center', gap:8, marginBottom:20,
         padding:'10px 14px',
         background:'var(--bg-surface)',
         borderRadius:12,
         border:'1px solid var(--border-strong)',
-        borderTop:'3px solid #0ea5e9',
+        borderTop:'3px solid transparent',
         boxShadow:'0 2px 16px rgba(14,165,233,0.10)',
       }}>
         {/* Back to project */}
-        <button onClick={() => router.push('/projects')}
+        <button className="tp-home" onClick={() => router.push('/projects')}
           style={{
             background:'var(--bg-elevated)', border:'1px solid var(--border-strong)',
             borderRadius:8, padding:'6px 9px', cursor:'pointer',
@@ -825,7 +966,7 @@ export default function PlanPage() {
 
         {/* Overall stats pill (all runs combined) */}
         {runs.length > 0 && planStats && (
-          <div style={{
+          <div className="tp-overall" style={{
             display:'flex', alignItems:'center', gap:0,
             padding:'6px 16px',
             background:'var(--bg-elevated)',
@@ -842,7 +983,7 @@ export default function PlanPage() {
 
         {/* Script button — disabled if no folders */}
         <div ref={scriptDDRef} style={{ position:'relative' }}>
-          <button
+          <button className={`tp-btn-ghost${hasFolders ? '' : ' is-off'}`}
             onClick={() => {
               if (!hasFolders) { showToast('Create a folder first before adding scripts'); return }
               setScriptDropdown(v => !v)
@@ -870,7 +1011,7 @@ export default function PlanPage() {
 
         {/* Folder button — disabled while name input is open */}
         <div ref={folderDDRef} style={{ position:'relative' }}>
-          <button
+          <button className={`tp-btn-primary${addingFolder ? ' is-off' : ''}`}
             onClick={() => {
               if (addingFolder) { showToast('Finish naming the current folder first'); return }
               setFolderDropdown(v => !v)
@@ -919,7 +1060,7 @@ export default function PlanPage() {
           border:'1px dashed rgba(14,165,233,0.30)',
           borderRadius:14,
         }}>
-          <div style={{
+          <div className="tp-empty-icon" style={{
             width:48, height:48, borderRadius:14, margin:'0 auto 16px',
             background:'linear-gradient(135deg, rgba(14,165,233,0.15) 0%, rgba(2,132,199,0.08) 100%)',
             border:'1px solid rgba(14,165,233,0.25)',
@@ -935,7 +1076,7 @@ export default function PlanPage() {
       )}
 
       {/* ── Folders ── */}
-      {folders.map(folder => {
+      {folders.map((folder, fi) => {
         const folderScripts = scripts.filter(s => s.folderId === folder.id)
         const isCollapsed = collapsed.has(folder.id)
         const folderSt = folderStats[folder.id] ?? { pass:0, fail:0, blocked:0, query:0, done:0, total:0, pct:0 }
@@ -944,9 +1085,10 @@ export default function PlanPage() {
         return (
           <div key={folder.id}
             data-folder-id={folder.id}
-            style={{ marginBottom:14, opacity: isFolderDuplicating ? 0.6 : draggingFolderId === folder.id ? 0.4 : 1, transition:'opacity 0.15s' }}>
+            className="tp-folder"
+            style={{ animationDelay:`${Math.min(fi, 12) * 55}ms`, marginBottom:14, opacity: isFolderDuplicating ? 0.6 : draggingFolderId === folder.id ? 0.4 : 1, transition:'opacity 0.15s' }}>
             {/* Folder header */}
-            <div
+            <div className={`tp-fhead${isCollapsed ? '' : ' is-open'}`}
               onMouseDown={e => { if (!isFolderDuplicating) startFolderDrag(e, folder.id) }}
               onContextMenu={e => { if (!isFolderDuplicating) handleFolderCtx(e, folder.id) }}
               onClick={e => {
@@ -961,7 +1103,7 @@ export default function PlanPage() {
                 display:'flex', alignItems:'center', gap:10, padding:'12px 18px',
                 background: dragOverFolderId === folder.id
                   ? 'linear-gradient(90deg, rgba(14,165,233,0.18) 0%, rgba(14,165,233,0.08) 100%)'
-                  : 'var(--bg-elevated)',
+                  : 'linear-gradient(90deg, rgba(14,165,233,0.07) 0%, var(--bg-elevated) 38%)',
                 border: dragOverFolderId === folder.id ? '1px solid rgba(14,165,233,0.60)' : '1px solid var(--border)',
                 borderLeft:'3px solid #0ea5e9',
                 borderRadius: isCollapsed ? 11 : '11px 11px 0 0',
@@ -969,13 +1111,14 @@ export default function PlanPage() {
                 transition:'background 0.12s, border-color 0.12s',
               }}>
               <span
+                className="tp-chev"
                 data-no-drag
                 onClick={e => { e.stopPropagation(); if (!isFolderDuplicating) setCollapsed(prev => { const n=new Set(prev); n.has(folder.id)?n.delete(folder.id):n.add(folder.id); try { localStorage.setItem(`collapsed:${planId}`, JSON.stringify([...n])) } catch {} return n }) }}
-                style={{ fontSize:12, color:'var(--text-secondary)', flexShrink:0, cursor:'pointer', padding:'4px 6px', borderRadius:4, transition:'background 0.1s' }}
+                style={{ fontSize:12, color:'var(--text-secondary)', flexShrink:0, cursor:'pointer', padding:'4px 6px', borderRadius:6, transition:'background 0.1s', display:'flex', alignItems:'center' }}
                 onMouseEnter={e => { e.currentTarget.style.background = 'rgba(14,165,233,0.15)' }}
                 onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
-              >{isCollapsed ? '▶' : '▼'}</span>
-              <FolderOpen size={15} color="var(--text-body-dim)" style={{ flexShrink:0 }} />
+              ><ChevronRight size={14} strokeWidth={2.4} className="tp-chev-ico" /></span>
+              <span className="tp-ficon"><FolderOpen size={14} color="#fff" strokeWidth={2} /></span>
               {editingFolderId === folder.id ? (
                 <input autoFocus value={editFolderName}
                   onChange={e => setEditFolderName(e.target.value)}
@@ -993,15 +1136,16 @@ export default function PlanPage() {
 
             {/* Scripts list */}
             {!isCollapsed && (
-              <div style={{ border:'1px solid rgba(14,165,233,0.18)', borderTop:'none', borderRadius:'0 0 11px 11px', overflow:'hidden', boxShadow:'0 3px 12px rgba(14,165,233,0.06)' }}>
+              <div className="tp-scripts" style={{ border:'1px solid rgba(14,165,233,0.18)', borderTop:'none', borderRadius:'0 0 11px 11px', overflow:'hidden', boxShadow:'0 3px 12px rgba(14,165,233,0.06)' }}>
                 {folderScripts.map((script, idx) => {
                   const scriptSt = scriptStats[script.id] ?? { pass:0, fail:0, blocked:0, query:0, done:0, total:0, pct:0 }
                   const isDuplicating = script.id.startsWith('dup_')
                   return (
                     <div key={script.id}
                       data-script-id={script.id}
-                      style={{ opacity: draggingScriptId === script.id ? 0.4 : 1, transition:'opacity 0.15s' }}>
-                      <div
+                      className="tp-srow-wrap"
+                      style={{ animationDelay:`${Math.min(fi * 3 + idx, 30) * 28 + 90}ms`, opacity: draggingScriptId === script.id ? 0.4 : 1, transition:'opacity 0.15s' }}>
+                      <div className={`tp-srow${dragOverScriptId === script.id ? ' is-over' : ''}`}
                         onMouseDown={e => { if (!isDuplicating) startScriptDrag(e, script.id) }}
                         onContextMenu={e => { if (!isDuplicating) handleScriptCtx(e, script.id) }}
                         onClick={() => { if (!isDuplicating) router.push(`/projects/${id}/plan/${planId}/script/${script.id}`) }}
@@ -1011,7 +1155,7 @@ export default function PlanPage() {
                       >
                         {isDuplicating
                           ? <span style={{ fontSize:12, animation:'spin 1s linear infinite', display:'inline-block', flexShrink:0 }}>⟳</span>
-                          : <FileText size={14} color="#0ea5e9" strokeWidth={1.5} style={{ flexShrink:0, opacity:0.75 }} />
+                          : <span className="tp-sicon"><FileText size={13} color="#0ea5e9" strokeWidth={1.9} /></span>
                         }
                         {editingScriptId === script.id ? (
                           <input
@@ -1058,11 +1202,11 @@ export default function PlanPage() {
                 )}
 
                 {addingScriptInFolder !== folder.id && (
-                  <button onClick={() => handleAddScript(folder.id)}
+                  <button className="tp-addscript" onClick={() => handleAddScript(folder.id)}
                     style={{ width:'100%', padding:'9px 16px 9px 64px', background:'none', border:'none', textAlign:'left', fontSize:13, color:'var(--text-muted)', cursor:'pointer', display:'flex', alignItems:'center', gap:6 }}
                     onMouseEnter={e => { e.currentTarget.style.color='var(--accent)'; e.currentTarget.style.background='rgba(14,165,233,0.04)' }}
                     onMouseLeave={e => { e.currentTarget.style.color='var(--text-muted)'; e.currentTarget.style.background='none' }}>
-                    <Plus size={11} /> new script
+                    <span className="tp-addscript-ico"><Plus size={11} /></span> new script
                   </button>
                 )}
               </div>

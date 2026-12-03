@@ -481,18 +481,21 @@ html.qf-light .tai-modal{
 
 /* Document field */
 .tai-field{
+  display:flex; flex-direction:column; flex-shrink:0;
+  /* the whole box resizes, so the grip sits in its real bottom-right corner (below the counter) */
+  resize:vertical; overflow:hidden; height:250px; min-height:140px; max-height:70vh;
   background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:14px;
   transition:border-color .18s, box-shadow .18s;
 }
 .tai-field:focus-within{ border-color:rgba(99,102,241,.65); box-shadow:0 0 0 4px rgba(99,102,241,.14) }
 .tai-textarea{
-  display:block; width:100%; box-sizing:border-box; resize:vertical; min-height:110px; border:none; outline:none;
+  display:block; flex:1; min-height:0; width:100%; box-sizing:border-box; resize:none; border:none; outline:none;
   background:transparent; color:var(--text-primary); font:inherit; font-size:13.5px; line-height:1.6; padding:13px 15px 6px;
 }
 .tai-textarea::placeholder, .tai-input::placeholder, .tai-ask-input::placeholder{ color:var(--text-muted) }
 .tai-field-foot{
   display:flex; justify-content:space-between; align-items:center; gap:10px;
-  padding:6px 12px 8px 15px; font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums;
+  flex-shrink:0; padding:6px 24px 8px 15px; font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums;
 }
 .tai-kbd-hint{ display:inline-flex; align-items:center; gap:3px }
 .tai-kbd-sep{ margin:0 5px; opacity:.6 }

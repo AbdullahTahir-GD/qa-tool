@@ -2,7 +2,7 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, memo, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { useParams, useRouter } from 'next/navigation'
-import { FileText } from 'lucide-react'
+import { FileText, MousePointerClick } from 'lucide-react'
 import {
   getScripts, getRows, saveRow, insertRowBefore, updateRow, deleteRow, reorderRows,
   getTestRuns, saveTestRun, deleteTestRun, updateTestRun,
@@ -159,6 +159,210 @@ const STATUS_ICONS: Record<TestStatus, { icon: string; color: string }> = {
   not_run: { icon: '',  color: 'transparent' },
 }
 
+// ── Visual polish for the script page (styling only; behaviour lives in the JSX handlers).
+// Rows use only static/hover styles plus one short "pop" when a result changes,
+// so scripts with 1000+ rows stay fast.
+const SP_CSS = `
+/* card: gradient line along the top edge (static on purpose: animating a background
+   here would repaint the whole card, every row included, on every frame) */
+.sp-root{
+  border-top-color:transparent !important;
+  background-image:linear-gradient(90deg,#0ea5e9,#6366f1,#a855f7,#22d3ee) !important;
+  background-origin:border-box !important; background-clip:border-box !important;
+  background-size:100% 3px !important; background-repeat:no-repeat !important;
+}
+.sp-topbar{ background-image:linear-gradient(180deg, rgba(14,165,233,.06), transparent) !important }
+
+/* small buttons */
+.sp-btn:hover{ transform:translateY(-1px); box-shadow:0 4px 12px rgba(14,165,233,.14) }
+.sp-btn:active{ transform:translateY(0) scale(.97) }
+.sp-arrow{ display:inline-block; transition:transform .25s cubic-bezier(.3,1.6,.5,1) }
+.sp-back:hover .sp-arrow{ transform:translateX(-3px) }
+.sp-caret{ display:inline-block; transition:transform .25s cubic-bezier(.3,1.4,.5,1) }
+.sp-caret.is-open{ transform:rotate(180deg) }
+.sp-pop{ transform-origin:top left; animation:sp-drop .2s cubic-bezier(.22,1,.36,1) }
+.sp-down{ display:inline-block }
+.sp-report:hover .sp-down{ animation:sp-bounce .7s ease-in-out infinite }
+
+/* script name pill: live dot + light sweep */
+.sp-name{ position:relative; overflow:hidden }
+.sp-name::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:45%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.35), transparent); transform:translateX(-130%);
+  animation:sp-sweep 7s ease-in-out 1.5s infinite }
+.sp-live::after{ content:''; position:absolute; inset:-1px; border-radius:50%; border:1.5px solid #0ea5e9; pointer-events:none;
+  animation:sp-ping 2.4s cubic-bezier(0,0,.2,1) infinite }
+
+/* stat chips: lift on hover, numbers pop when they change */
+.sp-chip{ --sp-c:#0ea5e9; transition:transform .2s cubic-bezier(.3,1.6,.5,1), box-shadow .2s }
+.sp-chip:hover{ transform:translateY(-1px); box-shadow:0 4px 12px color-mix(in srgb, var(--sp-c) 28%, transparent) }
+.sp-dot{ box-shadow:0 0 6px var(--sp-c) }
+.sp-bump{ display:inline-block; animation:sp-bump .38s cubic-bezier(.3,1.6,.5,1) }
+.sp-mfill{ position:relative; overflow:hidden }
+.sp-mfill::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:60%; pointer-events:none;
+  background:linear-gradient(90deg, transparent, rgba(255,255,255,.6), transparent); transform:translateX(-120%);
+  animation:sp-sweep 4.5s ease-in-out 1s infinite }
+.sp-prog.is-done{ box-shadow:0 0 0 1px rgba(34,197,94,.22), 0 0 12px rgba(34,197,94,.16) }
+
+/* search */
+.sp-search{ transition:border-color .14s, box-shadow .2s !important }
+.sp-search:focus-within{ box-shadow:0 0 0 3px rgba(14,165,233,.14) }
+.sp-sico{ display:inline-block; transition:transform .3s cubic-bezier(.3,1.6,.5,1), color .2s }
+.sp-search:focus-within .sp-sico{ transform:rotate(-12deg) scale(1.15); color:var(--accent) !important }
+
+/* New Run: light sweep + play nudge */
+.sp-newrun{ position:relative; overflow:hidden }
+.sp-newrun::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:55%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.38), transparent); transform:translateX(-160%);
+  animation:sp-sheen 4.5s ease-in-out infinite }
+.sp-newrun:hover::after{ animation-duration:1.3s }
+.sp-newrun:active{ transform:scale(.97) !important }
+.sp-play{ display:inline-block; transition:transform .25s cubic-bezier(.3,1.6,.5,1) }
+.sp-newrun:hover .sp-play{ transform:translateX(2px) scale(1.15) }
+
+/* run columns */
+.sp-runcol{ position:relative }
+.sp-runcol.is-active::after{ content:''; position:absolute; left:-3px; top:0; bottom:0; width:3px; pointer-events:none;
+  background:linear-gradient(180deg,#38bdf8,#818cf8); box-shadow:0 0 10px rgba(56,189,248,.7) }
+.sp-runcol.is-active .sp-runbadge{ background:linear-gradient(135deg,#38bdf8,#6366f1) !important; box-shadow:0 2px 8px rgba(99,102,241,.4) }
+.sp-rbar{ position:relative; transform-origin:left center; animation:sp-grow .9s cubic-bezier(.22,1,.36,1) backwards }
+.sp-rbar::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:45%; pointer-events:none;
+  background:linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent); transform:translateX(-120%);
+  animation:sp-sweep 5s ease-in-out 1.2s infinite }
+.sp-addrun{ transition:transform .35s cubic-bezier(.3,1.6,.5,1), background .14s, box-shadow .2s !important }
+.sp-addrun:hover{ transform:rotate(90deg) scale(1.06); box-shadow:0 0 14px rgba(34,197,94,.4) }
+
+/* rows */
+.sp-row{ position:relative }
+.sp-row:not(.is-heading)::after{ content:''; position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .15s;
+  background:linear-gradient(90deg, rgba(14,165,233,.07), rgba(14,165,233,.02) 60%, transparent) }
+.sp-row:not(.is-heading):hover::after{ opacity:1 }
+.sp-row.is-heading::before, .sp-row.is-active::before{ content:''; position:absolute; left:-3px; top:0; bottom:0; width:3px; pointer-events:none;
+  background:linear-gradient(180deg,#38bdf8,#818cf8) }
+.sp-row.is-active::before{ box-shadow:0 0 10px rgba(56,189,248,.6) }
+.sp-num{ transition:color .15s }
+.sp-row:hover .sp-num, .sp-row.is-active .sp-num{ color:var(--accent) !important }
+.sp-fico{ transition:transform .25s cubic-bezier(.3,1.6,.5,1) }
+.sp-row:hover .sp-fico{ transform:scale(1.12) }
+.sp-detail{ transition:color .15s, transform .25s cubic-bezier(.3,1.6,.5,1) !important }
+.sp-detail:hover{ transform:scale(1.2) }
+.sp-htitle{
+  background:linear-gradient(90deg, var(--accent-hover), #818cf8);
+  -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent;
+}
+
+/* result marks: soft tinted chip, pops in when set or changed */
+.sp-st{
+  display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:9px;
+  font-size:15px !important;
+  background:color-mix(in srgb, currentColor 13%, transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent);
+}
+.sp-st-pop{ animation:sp-pop .4s cubic-bezier(.3,1.6,.5,1) backwards }
+
+.sp-addrow{ transition:background .2s }
+.sp-addrow:focus-within{ background:linear-gradient(90deg, rgba(14,165,233,.07), transparent 70%) }
+
+/* run panel */
+.sp-panel{ animation:sp-slide .35s cubic-bezier(.22,1,.36,1) backwards }
+.sp-phead{ position:relative }
+.sp-phead::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:40%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.16), transparent); transform:translateX(-130%);
+  animation:sp-sweep 7s ease-in-out 2s infinite }
+.sp-ldot{ display:inline-block; animation:sp-blink 1.6s ease-in-out infinite }
+.sp-current{ animation:sp-rise .3s cubic-bezier(.22,1,.36,1) }
+.sp-big{ position:relative; overflow:hidden }
+.sp-big::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:50%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.3), transparent); transform:translateX(-160%);
+  animation:sp-sheen 5s ease-in-out infinite }
+.sp-big:hover::after{ animation-duration:1.2s }
+.sp-big:active, .sp-small:active{ transform:scale(.96) !important }
+
+html.qf-light .sp-row:not(.is-heading)::after{ background:linear-gradient(90deg, rgba(14,165,233,.08), rgba(14,165,233,.02) 60%, transparent) }
+
+@keyframes sp-topflow{ to{ background-position:200% 0 } }
+@keyframes sp-sweep{ 0%,60%{ transform:translateX(-130%) } 90%,100%{ transform:translateX(330%) } }
+@keyframes sp-sheen{ 0%,60%{ transform:translateX(-160%) } 85%,100%{ transform:translateX(260%) } }
+@keyframes sp-ping{ 0%{ transform:scale(1); opacity:.9 } 75%,100%{ transform:scale(2.6); opacity:0 } }
+@keyframes sp-bump{ 0%{ transform:scale(.6); opacity:.3 } 100%{ transform:scale(1); opacity:1 } }
+@keyframes sp-pop{ 0%{ transform:scale(.4); opacity:0 } 100%{ transform:scale(1); opacity:1 } }
+@keyframes sp-drop{ from{ opacity:0; transform:translateY(-4px) scale(.97) } }
+@keyframes sp-bounce{ 0%,100%{ transform:translateY(0) } 50%{ transform:translateY(2px) } }
+@keyframes sp-grow{ from{ transform:scaleX(0) } }
+@keyframes sp-slide{ from{ opacity:0; transform:translateX(18px) } }
+@keyframes sp-bgflow{ 0%,100%{ background-position:0% 50% } 50%{ background-position:100% 50% } }
+@keyframes sp-blink{ 0%,100%{ opacity:1; transform:scale(1) } 50%{ opacity:.45; transform:scale(.8) } }
+@keyframes sp-rise{ from{ opacity:0; transform:translateY(6px) } }
+@media (prefers-reduced-motion: reduce){
+  .sp-root, .sp-root *, .sp-root *::before, .sp-root *::after{ animation:none !important }
+}
+`
+
+// Extra polish for the right-hand run panel (styling only)
+const SP_PANEL_CSS = `
+.sp-pclose{ transition:transform .3s cubic-bezier(.3,1.6,.5,1), background .13s, border-color .13s !important }
+.sp-pclose:hover{ transform:rotate(90deg) }
+.sp-ppill{ transition:transform .2s cubic-bezier(.3,1.6,.5,1), box-shadow .2s; box-shadow:inset 0 0 0 1px rgba(255,255,255,.12) }
+.sp-ppill:hover{ transform:translateY(-1px); box-shadow:inset 0 0 0 1px rgba(255,255,255,.3), 0 3px 10px rgba(2,6,23,.25) }
+.sp-pbar{ position:relative; transform-origin:left center; animation:sp-grow .9s cubic-bezier(.22,1,.36,1) backwards }
+.sp-pbar::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:40%; pointer-events:none;
+  background:linear-gradient(90deg, transparent, rgba(255,255,255,.65), transparent); transform:translateX(-130%);
+  animation:sp-sweep 4.5s ease-in-out 1s infinite }
+.sp-pbar.is-full{ box-shadow:0 0 10px rgba(74,222,128,.55) }
+
+.sp-tbtn{ position:relative; overflow:hidden }
+.sp-tbtn:not(.is-on):hover{ color:var(--text-primary) !important; background:var(--bg-hover) !important }
+.sp-tbtn.is-on{ animation:sp-tog .35s cubic-bezier(.3,1.6,.5,1) }
+.sp-tbtn.is-on::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:45%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.3), transparent); transform:translateX(-160%);
+  animation:sp-sheen 5s ease-in-out 1s infinite }
+.sp-tcheck{ display:inline-block; transition:transform .3s cubic-bezier(.3,1.6,.5,1) }
+.sp-tbtn:hover .sp-tcheck{ transform:scale(1.3) rotate(-8deg) }
+
+.sp-empty{ position:relative; flex-direction:column; gap:8px }
+.sp-empty::after{ content:''; position:absolute; inset:-1px; border-radius:10px; border:1px dashed rgba(14,165,233,.55); pointer-events:none;
+  animation:sp-breathe 3.2s ease-in-out infinite }
+.sp-eico{ color:var(--accent); opacity:.75; animation:sp-tap 2.4s ease-in-out infinite }
+
+.sp-plabel::before{ content:''; display:inline-block; width:5px; height:5px; border-radius:50%; margin-right:6px; vertical-align:1px;
+  background:linear-gradient(135deg,#38bdf8,#818cf8); transition:transform .25s, box-shadow .25s }
+.sp-plabel{ transition:color .2s }
+.sp-pfield:focus-within .sp-plabel{ color:var(--accent) !important }
+.sp-pfield:focus-within .sp-plabel::before{ transform:scale(1.4); box-shadow:0 0 8px rgba(56,189,248,.8) }
+.sp-pinput{ transition:border-color .13s, box-shadow .2s, background .2s !important }
+.sp-pinput:focus{ box-shadow:0 0 0 3px rgba(14,165,233,.14) }
+
+.sp-xico{ display:inline-block; transition:transform .3s cubic-bezier(.3,1.6,.5,1) }
+.sp-clear:hover .sp-xico{ transform:rotate(90deg) }
+.sp-clear:active{ transform:scale(.97) }
+.sp-parr{ display:inline-block; transition:transform .25s cubic-bezier(.3,1.6,.5,1) }
+.sp-nav-prev:hover .sp-parr{ transform:translateX(-3px) }
+.sp-nav-next:hover .sp-parr{ transform:translateX(3px) }
+.sp-nav:hover{ box-shadow:0 4px 12px rgba(14,165,233,.12) }
+.sp-nav:active{ transform:scale(.97) }
+
+.sp-ccard{ transition:transform .2s cubic-bezier(.3,1.6,.5,1), border-color .2s, box-shadow .2s; animation:sp-rise .35s cubic-bezier(.22,1,.36,1) backwards }
+.sp-ccard:nth-child(2){ animation-delay:.06s } .sp-ccard:nth-child(3){ animation-delay:.12s }
+.sp-ccard:hover{ transform:translateY(-1px); border-color:rgba(14,165,233,.35) !important; box-shadow:0 6px 18px rgba(14,165,233,.1) }
+.sp-cbtn{ position:relative; overflow:hidden }
+.sp-cbtn.is-accent::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:50%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(255,255,255,.32), transparent); transform:translateX(-160%);
+  animation:sp-sheen 4.5s ease-in-out infinite }
+.sp-cbtn:active{ transform:scale(.97) }
+
+@keyframes sp-tog{ 0%{ transform:scale(.94) } 100%{ transform:scale(1) } }
+@keyframes sp-breathe{ 0%,100%{ opacity:0 } 50%{ opacity:1 } }
+@keyframes sp-tap{ 0%,100%{ transform:translate(0,0) } 40%{ transform:translate(-2px,-3px) } 55%{ transform:translate(0,0) scale(.9) } 65%{ transform:scale(1) } }
+`
+
+// Result mark in a run cell. It decides once, when it appears, whether to "pop":
+// only for a result set/changed after the script has loaded, so opening a big
+// script doesn't start hundreds of animations at the same moment.
+let spMarksReadyAt = Infinity
+const StatusMark = memo(function StatusMark({ status, icon, color, animate }: { status: TestStatus; icon: string; color: string; animate: boolean }) {
+  const [pop] = useState(animate)
+  return <span className={`sp-st sp-st-${status}${pop ? ' sp-st-pop' : ''}`} style={{ fontSize: 18, color, fontWeight: 700, lineHeight: 1 }}>{icon}</span>
+})
+
 // ── RowItem ──────────────────────────────────────────────────────────────────
 // Memoized row component — when activeRowId changes, only the 2 affected rows
 // re-render (old active + new active). All other 998 rows skip entirely.
@@ -194,10 +398,14 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const isEditing = editingRowId === row.id
   const isDetailOpen = detailRowId === row.id
+  // Visual only: lets result marks know whether this row was already on screen
+  const rowMountedRef = useRef(false)
+  useEffect(() => { rowMountedRef.current = true }, [])
 
   return (
     <div
       data-row-id={row.id}
+      className={`sp-row${isHeading ? ' is-heading' : ''}${isActiveRow || isSelected ? ' is-active' : ''}`}
       onContextMenu={e => onContextMenu(e, row.id)}
       onMouseDown={e => onRowDragStart(e, row.id)}
       onClick={e => {
@@ -232,7 +440,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
       >
 
       {/* Row number — flush left, no spacer */}
-      <div style={{ width: 40, padding: '0 6px 0 8px', fontSize: 11.5, color: 'var(--text-dim)', fontFamily: 'monospace', flexShrink: 0, textAlign: 'right' }}>
+      <div className="sp-num" style={{ width: 40, padding: '0 6px 0 8px', fontSize: 11.5, color: 'var(--text-dim)', fontFamily: 'monospace', flexShrink: 0, textAlign: 'right' }}>
         {num}
       </div>
 
@@ -246,7 +454,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
             onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-depth)')}
             onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
           >
-            <FileText size={14} color="var(--text-secondary)" strokeWidth={1.5} />
+            <FileText className="sp-fico" size={14} color="var(--text-secondary)" strokeWidth={1.5} />
           </div>
         )}
       </div>
@@ -268,7 +476,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
             <span
               onDoubleClick={() => onStartEditing(row.id, row.title)}
               style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-              <span style={{
+              <span className={isHeading && row.title ? 'sp-htitle' : undefined} style={{
                 fontSize: isHeading ? 15 : 14,
                 fontWeight: isHeading ? 700 : 400,
                 color: isHeading ? 'var(--accent-hover)' : 'var(--text-body)',
@@ -285,7 +493,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
               </span>
             </span>
             {!isHeading && (
-              <button
+              <button className="sp-detail"
                 onClick={e => { e.stopPropagation(); onOpenDetail(row.id) }}
                 title="Test case details (D)"
                 style={{
@@ -322,7 +530,7 @@ const RowItem = memo(function RowItem({ row, idx, runs, isActiveRow, isSelected,
             }}
             onMouseEnter={e => { if (!isCellActive) e.currentTarget.style.background = 'var(--border-mid)' }}
             onMouseLeave={e => { if (!isCellActive) e.currentTarget.style.background = isCellActive ? 'var(--accent-muted)' : activeRunId === run.id ? 'var(--accent-subtle)' : 'transparent' }}>
-            {st && <span style={{ fontSize: 18, color: st.color, fontWeight: 700, lineHeight: 1 }}>{st.icon}</span>}
+            {st && <StatusMark key={res!.status} status={res!.status} icon={st.icon} color={st.color} animate={rowMountedRef.current && performance.now() > spMarksReadyAt} />}
           </div>
         )
       })}
@@ -427,6 +635,11 @@ export default function ScriptPage() {
   const [clipboard, setClipboard] = useState<ClipItem[]>([])
   const [editMenuOpen, setEditMenuOpen] = useState(false)
   const [aiOpen, setAiOpen] = useState(false)
+  // Visual only: result marks start popping once this script's results have loaded
+  useEffect(() => { spMarksReadyAt = Infinity }, [scriptId])
+  useEffect(() => {
+    if (spMarksReadyAt === Infinity && Object.keys(resultsMap).length > 0) spMarksReadyAt = performance.now() + 600
+  }, [resultsMap])
   const [draggingRowId, setDraggingRowId] = useState<string | null>(null)
   const [dragOverRowId, setDragOverRowId] = useState<string | null>(null)
   const selectedRowIdsRef = useRef(selectedRowIds)
@@ -1954,7 +2167,7 @@ export default function ScriptPage() {
   }
 
   return (
-    <div data-script-content style={{
+    <div data-script-content className="sp-root" style={{
       display: 'flex',
       height: 'calc(100vh - var(--topnav-height) - 48px)',
       overflow: 'hidden',
@@ -1965,11 +2178,12 @@ export default function ScriptPage() {
       boxShadow: '0 2px 20px rgba(14,165,233,0.08), var(--shadow-md)',
     }}>
 
+      <style>{SP_CSS + SP_PANEL_CSS}</style>
       {/* ══ MAIN ══ */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
 
         {/* Top bar */}
-        <div onClick={() => setActiveRowId(null)} style={{
+        <div className="sp-topbar" onClick={() => setActiveRowId(null)} style={{
           display: 'flex', alignItems: 'center', gap: 8,
           padding: '9px 16px',
           background: 'var(--bg-elevated)',
@@ -1979,7 +2193,7 @@ export default function ScriptPage() {
         }}>
 
           {/* ── Back ── */}
-          <button onClick={() => router.back()}
+          <button className="sp-btn sp-back" onClick={() => router.back()}
             style={{
               display:'flex', alignItems:'center', gap:5,
               fontSize:12.5, color:'var(--text-secondary)',
@@ -1989,22 +2203,22 @@ export default function ScriptPage() {
             }}
             onMouseEnter={e => { e.currentTarget.style.color='var(--text-primary)'; e.currentTarget.style.borderColor='var(--border-accent)'; e.currentTarget.style.background='var(--bg-depth)' }}
             onMouseLeave={e => { e.currentTarget.style.color='var(--text-secondary)'; e.currentTarget.style.borderColor='var(--border-strong)'; e.currentTarget.style.background='var(--bg-surface)' }}>
-            <span style={{ fontSize:11 }}>←</span> Back
+            <span className="sp-arrow" style={{ fontSize:11 }}>←</span> Back
           </button>
 
           {/* ── Divider ── */}
           <div style={{ width:1, height:20, background:'var(--border-strong)', flexShrink:0 }} />
 
           {/* ── Script name ── */}
-          <div style={{
+          <div className="sp-name" style={{
             display:'flex', alignItems:'center', gap:7, flexShrink:0,
             background:'linear-gradient(135deg, rgba(14,165,233,0.12) 0%, rgba(14,165,233,0.06) 100%)',
             border:'1px solid rgba(14,165,233,0.28)',
             borderRadius:8, padding:'5px 13px',
           }}>
-            <span style={{
+            <span className="sp-live" style={{
               width:6, height:6, borderRadius:'50%', flexShrink:0,
-              background:'#0ea5e9', display:'inline-block',
+              background:'#0ea5e9', display:'inline-block', position:'relative',
               boxShadow:'0 0 5px rgba(14,165,233,0.8)',
             }} />
             <span style={{ fontSize:13, color:'var(--text-primary)', fontWeight:700, letterSpacing:'-0.2px', maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{script?.name}</span>
@@ -2018,7 +2232,7 @@ export default function ScriptPage() {
             const pasteDisabled = !!pasteDisabledReason
             return (
               <div data-editmenu style={{ position:'relative', flexShrink:0 }} onClick={e => e.stopPropagation()}>
-                <button
+                <button className="sp-btn"
                   onClick={() => setEditMenuOpen(o => !o)}
                   style={{
                     display:'flex', alignItems:'center', gap:5, fontSize:12.5, fontWeight:600,
@@ -2029,10 +2243,10 @@ export default function ScriptPage() {
                   }}
                   onMouseEnter={e => { if (!editMenuOpen) { e.currentTarget.style.color='var(--text-primary)'; e.currentTarget.style.borderColor='var(--border-accent)' } }}
                   onMouseLeave={e => { if (!editMenuOpen) { e.currentTarget.style.color='var(--text-secondary)'; e.currentTarget.style.borderColor='var(--border-strong)' } }}>
-                  Edit <span style={{ fontSize:9, opacity:0.7 }}>▼</span>
+                  Edit <span className={`sp-caret${editMenuOpen ? ' is-open' : ''}`} style={{ fontSize:9, opacity:0.7 }}>▼</span>
                 </button>
                 {editMenuOpen && (
-                  <div style={{
+                  <div className="sp-pop" style={{
                     position:'absolute', top:'calc(100% + 6px)', left:0, minWidth:210, zIndex:9500,
                     background:'var(--bg-depth)', border:'1px solid rgba(14,165,233,0.55)', borderRadius:10,
                     padding:'5px 0', boxShadow:'0 0 0 1px rgba(14,165,233,0.18), 0 12px 36px rgba(0,0,0,0.55), 0 4px 12px rgba(14,165,233,0.20)',
@@ -2074,35 +2288,35 @@ export default function ScriptPage() {
           {allRunsStats && (
             <div style={{ display:'flex', alignItems:'center', gap:5, flexShrink:0 }}>
               {/* Pass */}
-              <div style={{ display:'flex', alignItems:'center', gap:4, padding:'4px 9px', borderRadius:20, background:'rgba(34,197,94,0.10)', border:'1px solid rgba(34,197,94,0.25)' }}>
-                <span style={{ width:5, height:5, borderRadius:'50%', background:'#22c55e', display:'inline-block', flexShrink:0 }} />
-                <span style={{ fontSize:12, fontWeight:700, color:'#22c55e', lineHeight:1 }}>{allRunsStats.pass}</span>
+              <div className="sp-chip" style={{ display:'flex', alignItems:'center', gap:4, padding:'4px 9px', borderRadius:20, background:'rgba(34,197,94,0.10)', border:'1px solid rgba(34,197,94,0.25)', ['--sp-c' as string]:'#22c55e' }}>
+                <span className="sp-dot" style={{ width:5, height:5, borderRadius:'50%', background:'#22c55e', display:'inline-block', flexShrink:0 }} />
+                <span key={allRunsStats.pass} className="sp-bump" style={{ fontSize:12, fontWeight:700, color:'#22c55e', lineHeight:1 }}>{allRunsStats.pass}</span>
               </div>
               {/* Fail */}
-              <div style={{ display:'flex', alignItems:'center', gap:4, padding:'4px 9px', borderRadius:20, background:'rgba(239,68,68,0.10)', border:'1px solid rgba(239,68,68,0.25)' }}>
-                <span style={{ width:5, height:5, borderRadius:'50%', background:'#ef4444', display:'inline-block', flexShrink:0 }} />
-                <span style={{ fontSize:12, fontWeight:700, color:'#ef4444', lineHeight:1 }}>{allRunsStats.fail}</span>
+              <div className="sp-chip" style={{ display:'flex', alignItems:'center', gap:4, padding:'4px 9px', borderRadius:20, background:'rgba(239,68,68,0.10)', border:'1px solid rgba(239,68,68,0.25)', ['--sp-c' as string]:'#ef4444' }}>
+                <span className="sp-dot" style={{ width:5, height:5, borderRadius:'50%', background:'#ef4444', display:'inline-block', flexShrink:0 }} />
+                <span key={allRunsStats.fail} className="sp-bump" style={{ fontSize:12, fontWeight:700, color:'#ef4444', lineHeight:1 }}>{allRunsStats.fail}</span>
               </div>
               {/* Blocked */}
-              <div style={{ display:'flex', alignItems:'center', gap:4, padding:'4px 9px', borderRadius:20, background:'rgba(245,158,11,0.10)', border:'1px solid rgba(245,158,11,0.25)' }}>
-                <span style={{ width:5, height:5, borderRadius:'50%', background:'#f59e0b', display:'inline-block', flexShrink:0 }} />
-                <span style={{ fontSize:12, fontWeight:700, color:'#f59e0b', lineHeight:1 }}>{allRunsStats.blocked}</span>
+              <div className="sp-chip" style={{ display:'flex', alignItems:'center', gap:4, padding:'4px 9px', borderRadius:20, background:'rgba(245,158,11,0.10)', border:'1px solid rgba(245,158,11,0.25)', ['--sp-c' as string]:'#f59e0b' }}>
+                <span className="sp-dot" style={{ width:5, height:5, borderRadius:'50%', background:'#f59e0b', display:'inline-block', flexShrink:0 }} />
+                <span key={allRunsStats.blocked} className="sp-bump" style={{ fontSize:12, fontWeight:700, color:'#f59e0b', lineHeight:1 }}>{allRunsStats.blocked}</span>
               </div>
               {/* Progress */}
-              <div style={{ display:'flex', alignItems:'center', gap:6, padding:'4px 10px', borderRadius:20, background:'var(--bg-depth)', border:'1px solid var(--border-strong)' }}>
+              <div className={`sp-chip sp-prog${allRunsStats.total > 0 && allRunsStats.pct >= 100 ? ' is-done' : ''}`} style={{ display:'flex', alignItems:'center', gap:6, padding:'4px 10px', borderRadius:20, background:'var(--bg-depth)', border:'1px solid var(--border-strong)', ['--sp-c' as string]:'#0ea5e9' }}>
                 <span style={{ fontSize:12, fontWeight:600, color:'var(--text-secondary)', lineHeight:1 }}>{allRunsStats.done}/{allRunsStats.total}</span>
-                <div style={{ width:36, height:4, borderRadius:2, background:'var(--border-track)', overflow:'hidden' }}>
-                  <div style={{ height:'100%', width:`${allRunsStats.pct}%`, background:'linear-gradient(90deg,#0ea5e9,#0284c7)', borderRadius:2, transition:'width 0.3s' }} />
+                <div className="sp-mbar" style={{ width:36, height:4, borderRadius:2, background:'var(--border-track)', overflow:'hidden' }}>
+                  <div className="sp-mfill" style={{ height:'100%', width:`${allRunsStats.pct}%`, background:'linear-gradient(90deg,#0ea5e9,#0284c7)', borderRadius:2, transition:'width 0.3s' }} />
                 </div>
-                <span style={{ fontSize:11, fontWeight:600, color:'var(--accent)', lineHeight:1 }}>{allRunsStats.pct}%</span>
+                <span key={allRunsStats.pct} className="sp-bump" style={{ fontSize:11, fontWeight:600, color:'var(--accent)', lineHeight:1 }}>{allRunsStats.pct}%</span>
               </div>
             </div>
           )}
 
           {/* ── Search ── */}
-          <div style={{ display:'flex', alignItems:'center', gap:7, background:'var(--bg-surface)', border:'1px solid var(--border-strong)', borderRadius:8, padding:'5px 11px', marginLeft:'auto', transition:'border-color 0.14s' }}
+          <div className="sp-search" style={{ display:'flex', alignItems:'center', gap:7, background:'var(--bg-surface)', border:'1px solid var(--border-strong)', borderRadius:8, padding:'5px 11px', marginLeft:'auto', transition:'border-color 0.14s' }}
             onFocus={() => {}} >
-            <span style={{ fontSize:12, color:'var(--text-muted)', lineHeight:1, flexShrink:0 }}>⌕</span>
+            <span className="sp-sico" style={{ fontSize:12, color:'var(--text-muted)', lineHeight:1, flexShrink:0 }}>⌕</span>
             <input
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
@@ -2119,7 +2333,7 @@ export default function ScriptPage() {
 
           {/* ── Report ── */}
           {runs.length > 0 && (
-            <button onClick={generatePDF}
+            <button className="sp-btn sp-report" onClick={generatePDF}
               style={{
                 display:'flex', alignItems:'center', gap:5,
                 padding:'6px 13px',
@@ -2129,12 +2343,12 @@ export default function ScriptPage() {
               }}
               onMouseEnter={e => { e.currentTarget.style.borderColor='var(--border-accent)'; e.currentTarget.style.color='var(--accent)'; e.currentTarget.style.background='var(--bg-depth)' }}
               onMouseLeave={e => { e.currentTarget.style.borderColor='var(--border-strong)'; e.currentTarget.style.color='var(--text-secondary)'; e.currentTarget.style.background='var(--bg-surface)' }}>
-              <span style={{ fontSize:11 }}>↓</span> Report
+              <span className="sp-down" style={{ fontSize:11 }}>↓</span> Report
             </button>
           )}
 
           {/* ── New Run ── */}
-          <button onClick={() => setAddingRun(true)}
+          <button className="sp-newrun" onClick={() => setAddingRun(true)}
             style={{
               display:'flex', alignItems:'center', gap:7,
               padding:'7px 18px',
@@ -2156,7 +2370,7 @@ export default function ScriptPage() {
               e.currentTarget.style.transform='none'
               e.currentTarget.style.background='linear-gradient(135deg, #0ea5e9 0%, #0284c7 55%, #0369a1 100%)'
             }}>
-            <span style={{ fontSize:11, opacity:0.9 }}>▶</span>
+            <span className="sp-play" style={{ fontSize:11, opacity:0.9 }}>▶</span>
             <span>New Run</span>
           </button>
         </div>
@@ -2174,7 +2388,7 @@ export default function ScriptPage() {
               const isActive = activeRunId === run.id
               const st = runHeaderStatsMap[run.id] ?? computeStats(caseRows, Object.values(resultsMap[run.id] || {}))
               return (
-                <div key={run.id}
+                <div key={run.id} className={`sp-runcol${isActive ? ' is-active' : ''}`}
                   onClick={() => handleSelectRun(run.id)}
                   style={{
                     width: 136, padding: '8px 10px',
@@ -2189,7 +2403,7 @@ export default function ScriptPage() {
 
                   {/* Run badge + tester on same row */}
                   <div style={{ display:'flex', alignItems:'center', gap:5 }}>
-                    <div style={{ background: isActive ? 'var(--accent)' : 'var(--bg-depth)', borderRadius:5, padding:'1px 7px', flexShrink:0 }}>
+                    <div className="sp-runbadge" style={{ background: isActive ? 'var(--accent)' : 'var(--bg-depth)', borderRadius:5, padding:'1px 7px', flexShrink:0 }}>
                       <span style={{ fontSize:11, fontWeight:700, color: isActive ? 'white' : 'var(--text-secondary)', letterSpacing:'0.04em' }}>#{run.number}</span>
                     </div>
                     <span style={{ fontSize:12, fontWeight:600, color:'var(--text-primary)', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', flex:1 }}>{run.tester}</span>
@@ -2199,7 +2413,7 @@ export default function ScriptPage() {
                   <div style={{ fontSize:10, color:'var(--text-muted)', whiteSpace:'nowrap' }}>{run.date} · {run.time}</div>
 
                   {/* Progress bar */}
-                  <div style={{ height:4, background:'var(--border-track)', borderRadius:3, overflow:'hidden', display:'flex' }}>
+                  <div className="sp-rbar" style={{ height:4, background:'var(--border-track)', borderRadius:3, overflow:'hidden', display:'flex' }}>
                     {st.pass > 0    && <div style={{ flex: st.pass,    background: '#22c55e' }} />}
                     {st.fail > 0    && <div style={{ flex: st.fail,    background: '#ef4444' }} />}
                     {st.blocked > 0 && <div style={{ flex: st.blocked, background: '#f59e0b' }} />}
@@ -2231,7 +2445,7 @@ export default function ScriptPage() {
 
             {/* + add run button */}
             <div style={{ width: 52, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: 16, borderLeft: '1px solid var(--border)' }}>
-              <button onClick={() => setAddingRun(true)}
+              <button className="sp-addrun" onClick={() => setAddingRun(true)}
                 style={{ width:32, height:32, borderRadius:8, background:'rgba(34,197,94,0.12)', border:'1px solid rgba(34,197,94,0.3)', cursor:'pointer', color:'#22c55e', fontSize:22, lineHeight:1, display:'flex', alignItems:'center', justifyContent:'center', transition:'all 0.14s' }}
                 onMouseEnter={e => { e.currentTarget.style.background='rgba(34,197,94,0.22)' }}
                 onMouseLeave={e => { e.currentTarget.style.background='rgba(34,197,94,0.12)' }}
@@ -2287,7 +2501,7 @@ export default function ScriptPage() {
           ))}
 
           {/* Add new row input */}
-          <div style={{ display: 'flex', alignItems: 'center', minHeight: 42, borderBottom: '1px solid var(--border-subtle)', minWidth: 'max-content' }}>
+          <div className="sp-addrow" style={{ display: 'flex', alignItems: 'center', minHeight: 42, borderBottom: '1px solid var(--border-subtle)', minWidth: 'max-content' }}>
             <div style={{ width: 40, padding: '0 6px 0 8px', fontSize: 11.5, color: 'var(--text-dim)', fontFamily: 'monospace', flexShrink: 0, textAlign: 'right' }}>
               {String(rows.length + 1).padStart(4, '0')}
             </div>
@@ -2304,7 +2518,7 @@ export default function ScriptPage() {
 
       {/* ══ RIGHT PANEL ══ */}
       {panelOpen && (
-        <div data-run-panel style={{
+        <div data-run-panel className="sp-panel" style={{
           width: 'min(365px, 38vw)',
           minWidth: 260,
           flexShrink: 0,
@@ -2319,13 +2533,13 @@ export default function ScriptPage() {
           maxHeight: '100%',
         }}>
           {/* Header — blue gradient matching project accent */}
-          <div style={{ flexShrink:0, background:'linear-gradient(135deg,#0369a1 0%,#0284c7 50%,#0ea5e9 100%)', borderBottom:'1px solid rgba(14,165,233,0.4)', padding:'13px 14px 11px' }}>
+          <div className="sp-phead" style={{ flexShrink:0, background:'linear-gradient(135deg,#0369a1 0%,#0284c7 50%,#0ea5e9 100%)', borderBottom:'1px solid rgba(14,165,233,0.4)', padding:'13px 14px 11px' }}>
             <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom: topStats ? 10 : 0 }}>
               <div>
                 <div style={{ fontSize:9, fontWeight:700, color:'rgba(255,255,255,0.65)', letterSpacing:'0.14em', textTransform:'uppercase', marginBottom:2 }}>Testing Run #{activeRun?.number}</div>
                 <div style={{ fontSize:15, fontWeight:800, color:'#fff', letterSpacing:'-0.3px' }}>{activeRun?.tester}</div>
               </div>
-              <button onClick={() => setPanelVisible(false)}
+              <button className="sp-pclose" onClick={() => setPanelVisible(false)}
                 style={{ width:28, height:28, borderRadius:8, display:'flex', alignItems:'center', justifyContent:'center', background:'rgba(255,255,255,0.15)', border:'1px solid rgba(255,255,255,0.25)', cursor:'pointer', color:'white', fontSize:16, transition:'all 0.13s', flexShrink:0 }}
                 onMouseEnter={e => { e.currentTarget.style.background='rgba(239,68,68,0.4)'; e.currentTarget.style.borderColor='rgba(239,68,68,0.6)' }}
                 onMouseLeave={e => { e.currentTarget.style.background='rgba(255,255,255,0.15)'; e.currentTarget.style.borderColor='rgba(255,255,255,0.25)' }}>
@@ -2342,16 +2556,16 @@ export default function ScriptPage() {
                     { val: topStats.blocked, bg:'rgba(245,158,11,0.25)',  color:'#fde68a', label:'B' },
                     { val: topStats.query,   bg:'rgba(255,255,255,0.18)', color:'#e0f2fe', label:'Q' },
                   ].map(({ val, bg, color, label }) => (
-                    <div key={label} style={{ display:'flex', alignItems:'center', gap:4, padding:'2px 8px', borderRadius:20, background:bg }}>
+                    <div key={label} className="sp-ppill" style={{ display:'flex', alignItems:'center', gap:4, padding:'2px 8px', borderRadius:20, background:bg }}>
                       <span style={{ fontSize:9, fontWeight:800, color, letterSpacing:'0.05em' }}>{label}</span>
-                      <span style={{ fontSize:11, fontWeight:700, color }}>{val}</span>
+                      <span key={val} className="sp-bump" style={{ fontSize:11, fontWeight:700, color }}>{val}</span>
                     </div>
                   ))}
                   <div style={{ flex:1 }} />
-                  <span style={{ fontSize:12, fontWeight:800, color:'white' }}>{topStats.done}<span style={{ color:'rgba(255,255,255,0.5)', fontWeight:500 }}>/{topStats.total}</span></span>
-                  <span style={{ fontSize:11, fontWeight:700, color: topStats.pct >= 80 ? '#bbf7d0' : topStats.pct >= 50 ? '#fde68a' : '#fecaca' }}>{topStats.pct}%</span>
+                  <span key={topStats.done} className="sp-bump" style={{ fontSize:12, fontWeight:800, color:'white' }}>{topStats.done}<span style={{ color:'rgba(255,255,255,0.5)', fontWeight:500 }}>/{topStats.total}</span></span>
+                  <span key={topStats.pct} className="sp-bump" style={{ fontSize:11, fontWeight:700, color: topStats.pct >= 80 ? '#bbf7d0' : topStats.pct >= 50 ? '#fde68a' : '#fecaca' }}>{topStats.pct}%</span>
                 </div>
-                <div style={{ height:5, background:'rgba(255,255,255,0.2)', borderRadius:3, overflow:'hidden', display:'flex' }}>
+                <div className={`sp-pbar${topStats.total > 0 && topStats.done >= topStats.total ? ' is-full' : ''}`} style={{ height:5, background:'rgba(255,255,255,0.2)', borderRadius:3, overflow:'hidden', display:'flex' }}>
                   {topStats.pass > 0    && <div style={{ flex:topStats.pass,    background:'#22c55e', borderRadius:3 }} />}
                   {topStats.fail > 0    && <div style={{ flex:topStats.fail,    background:'#ef4444' }} />}
                   {topStats.blocked > 0 && <div style={{ flex:topStats.blocked, background:'#f59e0b' }} />}
@@ -2363,24 +2577,24 @@ export default function ScriptPage() {
 
           {/* IN PROGRESS / COMPLETED toggle */}
           <div style={{ padding:'10px 14px 0', flexShrink:0 }}>
-            <div style={{ display:'flex', background:'var(--bg-depth)', borderRadius:9, padding:3, border:'1px solid var(--border-mid)' }}>
-              <button onClick={markRunInProgress}
+            <div className="sp-toggle" style={{ display:'flex', background:'var(--bg-depth)', borderRadius:9, padding:3, border:'1px solid var(--border-mid)' }}>
+              <button className={`sp-tbtn${!runIsCompleted ? ' is-on' : ''}`} onClick={markRunInProgress}
                 style={{ flex:1, padding:'7px', fontSize:11, fontWeight:700, cursor:'pointer', border:'none', borderRadius:7, transition:'all 0.18s',
                   background: !runIsCompleted ? 'linear-gradient(135deg,#16a34a,#15803d)' : 'transparent',
                   color: !runIsCompleted ? 'white' : 'var(--text-secondary)',
                   boxShadow: !runIsCompleted ? '0 2px 8px rgba(22,163,74,0.4)' : 'none',
                   letterSpacing:'0.05em',
                 }}>
-                ● IN PROGRESS
+                <span className={!runIsCompleted ? 'sp-ldot' : undefined}>●</span> IN PROGRESS
               </button>
-              <button onClick={markRunCompleted}
+              <button className={`sp-tbtn${runIsCompleted ? ' is-on' : ''}`} onClick={markRunCompleted}
                 style={{ flex:1, padding:'7px', fontSize:11, fontWeight:700, cursor:'pointer', border:'none', borderRadius:7, transition:'all 0.18s',
                   background: runIsCompleted ? 'linear-gradient(135deg,#16a34a,#15803d)' : 'transparent',
                   color: runIsCompleted ? 'white' : 'var(--text-secondary)',
                   boxShadow: runIsCompleted ? '0 2px 8px rgba(22,163,74,0.4)' : 'none',
                   letterSpacing:'0.05em',
                 }}>
-                ✓ COMPLETED
+                <span className="sp-tcheck">✓</span> COMPLETED
               </button>
             </div>
           </div>
@@ -2395,9 +2609,9 @@ export default function ScriptPage() {
                   { text:"Need to record more results? Reopen this run.", action: markRunInProgress, label:'↩ Back to In Progress', accent: false },
                   { text:"Testing a new build? Start a fresh retest run.", action: () => setAddingRun(true), label:'⟳ Start a Retest', accent: true },
                 ].map(({ text, action, label, accent }) => (
-                  <div key={label} style={{ background:'var(--bg-depth)', borderRadius:10, padding:'12px', border:'1px solid var(--border-mid)' }}>
+                  <div key={label} className="sp-ccard" style={{ background:'var(--bg-depth)', borderRadius:10, padding:'12px', border:'1px solid var(--border-mid)' }}>
                     <p style={{ fontSize:12, color:'var(--text-muted)', margin:'0 0 10px', lineHeight:1.6 }}>{text}</p>
-                    <button onClick={action}
+                    <button className={`sp-cbtn${accent ? ' is-accent' : ''}`} onClick={action}
                       style={{ width:'100%', padding:'9px', borderRadius:7, fontSize:12.5, fontWeight:700, cursor:'pointer', transition:'all 0.13s', border:'none',
                         background: accent ? 'linear-gradient(135deg,#0ea5e9,#0284c7)' : 'var(--bg-elevated)',
                         color: accent ? 'white' : 'var(--text-primary)',
@@ -2416,7 +2630,7 @@ export default function ScriptPage() {
                 {/* Active test case */}
                 <div style={{ margin:'10px 14px 0', flexShrink:0 }}>
                   {activeRow && activeRow.type === 'case' ? (
-                    <div style={{ background:'var(--bg-depth)', borderRadius:10, padding:'10px 12px', border:'1px solid var(--border-mid)', borderLeft:'3px solid #0ea5e9', height:100, overflowY:'auto', boxSizing:'border-box' }}>
+                    <div key={activeRow.id} className="sp-current" style={{ background:'var(--bg-depth)', borderRadius:10, padding:'10px 12px', border:'1px solid var(--border-mid)', borderLeft:'3px solid #0ea5e9', height:100, overflowY:'auto', boxSizing:'border-box' }}>
                       <div style={{ fontSize:9, fontWeight:700, color:'#0ea5e9', letterSpacing:'0.1em', textTransform:'uppercase', marginBottom:5 }}>Currently Testing</div>
                       <p style={{ fontSize:12.5, color:'var(--text-body)', margin:0, lineHeight:1.5 }}>
                         {activeRow.number ? <span style={{ color:'var(--accent)', fontWeight:700, marginRight:4 }}>{activeRow.number}</span> : null}{activeRow.title}
@@ -2432,16 +2646,17 @@ export default function ScriptPage() {
                       )}
                     </div>
                   ) : (
-                    <div style={{ background:'var(--bg-depth)', borderRadius:10, padding:'12px', border:'1px dashed var(--border-mid)', textAlign:'center', height:100, boxSizing:'border-box', display:'flex', alignItems:'center', justifyContent:'center' }}>
+                    <div className="sp-empty" style={{ background:'var(--bg-depth)', borderRadius:10, padding:'12px', border:'1px dashed var(--border-mid)', textAlign:'center', height:100, boxSizing:'border-box', display:'flex', alignItems:'center', justifyContent:'center' }}>
+                      <MousePointerClick className="sp-eico" size={18} strokeWidth={1.8} />
                       <p style={{ fontSize:12, color:'var(--text-dim)', fontStyle:'italic', margin:0 }}>Click a test case row to start marking results.</p>
                     </div>
                   )}
                 </div>
 
                 {/* Comments */}
-                <div style={{ padding:'10px 14px 0', flexShrink:0 }}>
-                  <label style={{ fontSize:9, fontWeight:700, color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'0.1em', marginBottom:5, display:'block' }}>Comments</label>
-                  <textarea ref={panelCommentRef}
+                <div className="sp-pfield" style={{ padding:'10px 14px 0', flexShrink:0 }}>
+                  <label className="sp-plabel" style={{ fontSize:9, fontWeight:700, color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'0.1em', marginBottom:5, display:'block' }}>Comments</label>
+                  <textarea ref={panelCommentRef} className="sp-pinput"
                     placeholder="Add observations or notes for this test case..."
                     rows={3}
                     style={{ width:'100%', padding:'8px 10px', background:'var(--bg-depth)', border:'1px solid var(--border-mid)', borderRadius:8, fontSize:12, color:'var(--text-body)', resize:'none', outline:'none', fontFamily:'inherit', boxSizing:'border-box', transition:'border-color 0.13s' }}
@@ -2450,9 +2665,9 @@ export default function ScriptPage() {
                 </div>
 
                 {/* Bug tracking */}
-                <div style={{ padding:'8px 14px 0', flexShrink:0 }}>
-                  <label style={{ display:'block', fontSize:9, fontWeight:700, color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'0.1em', marginBottom:5 }}>Bug / Ticket</label>
-                  <input ref={panelBugIdRef}
+                <div className="sp-pfield" style={{ padding:'8px 14px 0', flexShrink:0 }}>
+                  <label className="sp-plabel" style={{ display:'block', fontSize:9, fontWeight:700, color:'var(--text-muted)', textTransform:'uppercase', letterSpacing:'0.1em', marginBottom:5 }}>Bug / Ticket</label>
+                  <input ref={panelBugIdRef} className="sp-pinput"
                     placeholder="e.g. BUG-123 or JIRA-456"
                     style={{ width:'100%', padding:'8px 10px', background:'var(--bg-depth)', border:'1px solid var(--border-mid)', borderRadius:8, fontSize:12, color:'var(--text-body)', outline:'none', boxSizing:'border-box', transition:'border-color 0.13s' }}
                     onFocus={e => (e.target.style.borderColor='rgba(14,165,233,0.5)')}
@@ -2463,13 +2678,13 @@ export default function ScriptPage() {
                 <div style={{ padding:'10px 14px 14px', flexShrink:0 }}>
                   {/* PASS / FAIL */}
                   <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
-                    <button onClick={() => handlePanelStatus('pass')}
+                    <button className="sp-big" onClick={() => handlePanelStatus('pass')}
                       style={{ padding:'12px 8px', background:'linear-gradient(135deg,#16a34a,#15803d)', color:'white', border:'none', borderRadius:9, fontSize:13, fontWeight:800, cursor:'pointer', letterSpacing:'0.04em', boxShadow:'0 4px 14px rgba(22,163,74,0.45)', transition:'all 0.13s' }}
                       onMouseEnter={e => { e.currentTarget.style.boxShadow='0 6px 20px rgba(22,163,74,0.6)'; e.currentTarget.style.transform='translateY(-1px)' }}
                       onMouseLeave={e => { e.currentTarget.style.boxShadow='0 4px 14px rgba(22,163,74,0.45)'; e.currentTarget.style.transform='none' }}>
                       ✓ PASS
                     </button>
-                    <button onClick={() => handlePanelStatus('fail')}
+                    <button className="sp-big" onClick={() => handlePanelStatus('fail')}
                       style={{ padding:'12px 8px', background:'linear-gradient(135deg,#dc2626,#b91c1c)', color:'white', border:'none', borderRadius:9, fontSize:13, fontWeight:800, cursor:'pointer', letterSpacing:'0.04em', boxShadow:'0 4px 14px rgba(220,38,38,0.45)', transition:'all 0.13s' }}
                       onMouseEnter={e => { e.currentTarget.style.boxShadow='0 6px 20px rgba(220,38,38,0.6)'; e.currentTarget.style.transform='translateY(-1px)' }}
                       onMouseLeave={e => { e.currentTarget.style.boxShadow='0 4px 14px rgba(220,38,38,0.45)'; e.currentTarget.style.transform='none' }}>
@@ -2484,7 +2699,7 @@ export default function ScriptPage() {
                       { s:'query'   as TestStatus, label:'Query',   color:'#60a5fa', bg:'rgba(59,130,246,0.1)',  border:'rgba(59,130,246,0.35)' },
                       { s:'exclude' as TestStatus, label:'Exclude', color:'#94a3b8', bg:'rgba(100,116,139,0.1)', border:'rgba(100,116,139,0.35)' },
                     ] as const).map(({ s, label, color, bg, border }) => (
-                      <button key={s} onClick={() => handlePanelStatus(s)}
+                      <button key={s} className="sp-small" onClick={() => handlePanelStatus(s)}
                         style={{ padding:'7px 4px', background:bg, color, border:`1px solid ${border}`, borderRadius:7, fontSize:10, fontWeight:700, cursor:'pointer', textTransform:'uppercase', letterSpacing:'0.04em', transition:'all 0.13s' }}
                         onMouseEnter={e => { e.currentTarget.style.filter='brightness(1.25)'; e.currentTarget.style.transform='translateY(-1px)' }}
                         onMouseLeave={e => { e.currentTarget.style.filter='none'; e.currentTarget.style.transform='none' }}>
@@ -2495,7 +2710,7 @@ export default function ScriptPage() {
 
                   {/* Clear result */}
                   <div style={{ marginBottom:8 }}>
-                    <button
+                    <button className="sp-clear"
                       onClick={() => {
                         if (!activeRunId) return
                         const runId = activeRunId
@@ -2531,23 +2746,23 @@ export default function ScriptPage() {
                       style={{ width:'100%', padding:'7px', background:'transparent', color:'#f87171', border:'1px dashed rgba(239,68,68,0.4)', borderRadius:7, fontSize:11, fontWeight:600, cursor:'pointer', letterSpacing:'0.04em', transition:'all 0.13s' }}
                       onMouseEnter={e => { e.currentTarget.style.background='rgba(239,68,68,0.1)'; e.currentTarget.style.borderColor='rgba(239,68,68,0.65)'; e.currentTarget.style.color='#fca5a5' }}
                       onMouseLeave={e => { e.currentTarget.style.background='transparent'; e.currentTarget.style.borderColor='rgba(239,68,68,0.4)'; e.currentTarget.style.color='#f87171' }}>
-                      ✕ Clear Result
+                      <span className="sp-xico">✕</span> Clear Result
                     </button>
                   </div>
 
                   {/* Prev / Next */}
                   <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8 }}>
-                    <button onClick={() => handlePanelNav('prev')}
+                    <button className="sp-nav sp-nav-prev" onClick={() => handlePanelNav('prev')}
                       style={{ padding:'9px', background:'var(--bg-depth)', color:'var(--text-secondary)', border:'1px solid var(--border-mid)', borderRadius:8, fontSize:12, fontWeight:700, cursor:'pointer', transition:'all 0.13s', letterSpacing:'0.03em' }}
                       onMouseEnter={e => { e.currentTarget.style.borderColor='rgba(14,165,233,0.5)'; e.currentTarget.style.color='var(--accent)'; e.currentTarget.style.background='rgba(14,165,233,0.06)' }}
                       onMouseLeave={e => { e.currentTarget.style.borderColor='var(--border-mid)'; e.currentTarget.style.color='var(--text-secondary)'; e.currentTarget.style.background='var(--bg-depth)' }}>
-                      ← Prev
+                      <span className="sp-parr">←</span> Prev
                     </button>
-                    <button onClick={() => handlePanelNav('next')}
+                    <button className="sp-nav sp-nav-next" onClick={() => handlePanelNav('next')}
                       style={{ padding:'9px', background:'var(--bg-depth)', color:'var(--text-secondary)', border:'1px solid var(--border-mid)', borderRadius:8, fontSize:12, fontWeight:700, cursor:'pointer', transition:'all 0.13s', letterSpacing:'0.03em' }}
                       onMouseEnter={e => { e.currentTarget.style.borderColor='rgba(14,165,233,0.5)'; e.currentTarget.style.color='var(--accent)'; e.currentTarget.style.background='rgba(14,165,233,0.06)' }}
                       onMouseLeave={e => { e.currentTarget.style.borderColor='var(--border-mid)'; e.currentTarget.style.color='var(--text-secondary)'; e.currentTarget.style.background='var(--bg-depth)' }}>
-                      Next →
+                      Next <span className="sp-parr">→</span>
                     </button>
                   </div>
                 </div>

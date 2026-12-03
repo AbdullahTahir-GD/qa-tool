@@ -6,6 +6,7 @@ import { getProjects, getPlans, getFolders, getScripts, getTestRuns, deleteProje
 import { supabase } from '@/lib/supabase'
 import { FolderKanban, Plus, HelpCircle, X, LogOut, KeyRound, ChevronUp, ChevronRight, Users } from 'lucide-react'
 import { useSidebar } from '@/components/providers/sidebar-context'
+import { BrandLogo, BrandWordmark } from '@/components/layout/brand-logo'
 
 // Unique gradient per team name (consistent hash)
 const TEAM_PALETTES = [
@@ -22,6 +23,88 @@ function teamPalette(name: string) {
   for (let i = 0; i < name.length; i++) h = name.charCodeAt(i) + ((h << 5) - h)
   return TEAM_PALETTES[Math.abs(h) % TEAM_PALETTES.length]
 }
+
+// ── Sidebar polish (visual only; behaviour lives in the JSX handlers) ──
+const SB_CSS = `
+/* drifting aurora glows behind everything */
+.sb-aurora{ position:absolute; border-radius:50%; filter:blur(38px); pointer-events:none; z-index:0 }
+.sb-aurora-a{ width:240px; height:240px; top:-70px; left:-80px; opacity:.55;
+  background:radial-gradient(circle, rgba(14,165,233,.5), transparent 70%); animation:sb-drift-a 18s ease-in-out infinite }
+.sb-aurora-b{ width:220px; height:220px; bottom:40px; right:-100px; opacity:.45;
+  background:radial-gradient(circle, rgba(99,102,241,.45), transparent 70%); animation:sb-drift-b 24s ease-in-out infinite }
+
+/* a soft light travelling down the right edge */
+.sb-edge{ position:absolute; top:0; right:0; width:1px; height:100%; overflow:hidden; pointer-events:none; z-index:2 }
+.sb-edge::before{ content:''; position:absolute; left:0; top:-160px; width:1px; height:160px;
+  background:linear-gradient(180deg, transparent, #38bdf8 45%, #a855f7 70%, transparent); animation:sb-edge 9s ease-in-out infinite }
+
+/* brand block */
+.sb-brand{ transition:background .35s }
+.sb-brand:hover{ background:linear-gradient(90deg, rgba(14,165,233,.08), transparent 80%) }
+.sb-brand:hover .tlogo-word{ animation:tlogo-word-h 1.4s ease-in-out 1 }
+.sb-online::after{ content:''; position:absolute; inset:-2px; border-radius:50%; border:2px solid #22c55e; pointer-events:none;
+  animation:sb-ping 2.6s cubic-bezier(0,0,.2,1) infinite }
+
+/* section labels: a shimmer passes through once on load and again on hover
+   (not looped: text shimmers repaint on every frame while they run) */
+.sb-label{
+  background:linear-gradient(90deg, rgba(255,255,255,.3) 0%, rgba(255,255,255,.3) 40%, #7dd3fc 50%, rgba(255,255,255,.3) 60%, rgba(255,255,255,.3) 100%);
+  background-size:300% 100%; background-position:100% 0;
+  -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent;
+  animation:sb-label 1.6s ease-in-out .6s 1 backwards;
+}
+div:hover > .sb-label{ animation:sb-label-h 1.2s ease-in-out 1 }
+.sb-divider{ position:relative; border-top-color:transparent !important }
+.sb-divider::before{ content:''; position:absolute; top:-1px; left:14px; right:14px; height:1px; pointer-events:none;
+  background:linear-gradient(90deg, transparent, rgba(56,189,248,.35), rgba(168,85,247,.25), transparent) }
+
+/* + buttons spin and glow */
+.sb-plus{ transition:transform .35s cubic-bezier(.3,1.6,.5,1), box-shadow .25s, background .15s, border-color .15s !important }
+.sb-plus:hover{ transform:rotate(90deg) scale(1.08); box-shadow:0 0 14px rgba(56,189,248,.45) }
+.sb-plus:active{ transform:rotate(90deg) scale(.94) }
+
+/* team row */
+.sb-team-av{ transition:transform .35s cubic-bezier(.3,1.6,.5,1), box-shadow .3s }
+.sb-team:hover .sb-team-av{ transform:scale(1.1) rotate(-5deg); box-shadow:0 4px 14px rgba(14,165,233,.45) !important }
+
+/* project items: ease in, hover accent, glowing active bar + light sweep */
+.sb-item{ position:relative; border-left-width:0 !important; animation:sb-in .45s cubic-bezier(.22,1,.36,1) backwards }
+.sb-item-p{ padding-left:25px !important }
+.sb-item-t{ padding-left:57px !important }
+.sb-item::before{ content:''; position:absolute; left:0; top:7px; bottom:7px; width:3px; border-radius:0 3px 3px 0; pointer-events:none;
+  background:linear-gradient(180deg,#38bdf8,#818cf8); transform:scaleY(0); transition:transform .28s cubic-bezier(.22,1,.36,1), top .28s, bottom .28s }
+.sb-item:hover::before{ transform:scaleY(.7) }
+.sb-item.is-active::before{ top:0; bottom:0; transform:scaleY(1); box-shadow:0 0 12px rgba(56,189,248,.9), 0 0 3px rgba(129,140,248,.9); animation:sb-glow 2.8s ease-in-out infinite }
+.sb-item.is-active::after{ content:''; position:absolute; top:0; bottom:0; left:0; width:45%; pointer-events:none;
+  background:linear-gradient(105deg, transparent, rgba(125,211,252,.13), transparent); transform:translateX(-120%); animation:sb-sweep 6.5s ease-in-out infinite }
+.sb-item.is-active{ text-shadow:0 0 18px rgba(56,189,248,.45) }
+
+/* footer */
+.sb-footer{ background:linear-gradient(180deg, transparent, rgba(14,165,233,.05)) }
+.sb-avatar{ background:linear-gradient(135deg,#38bdf8,#6366f1,#0284c7,#38bdf8) !important; background-size:300% 300% !important;
+  transition:transform .3s cubic-bezier(.3,1.6,.5,1); box-shadow:0 2px 8px rgba(14,165,233,.4) }
+.sb-user:hover .sb-avatar{ transform:scale(1.1) rotate(-4deg) }
+.sb-help svg{ transition:transform .45s cubic-bezier(.3,1.6,.5,1) }
+.sb-help:hover svg{ transform:rotate(-18deg) scale(1.12) }
+
+.sb-scroll{ scrollbar-width:thin; scrollbar-color:rgba(56,189,248,.25) transparent }
+.sb-scroll::-webkit-scrollbar{ width:6px }
+.sb-scroll::-webkit-scrollbar-thumb{ background:rgba(56,189,248,.25); border-radius:6px }
+
+@keyframes sb-drift-a{ 0%,100%{ transform:translate(0,0) scale(1) } 50%{ transform:translate(50px,90px) scale(1.18) } }
+@keyframes sb-drift-b{ 0%,100%{ transform:translate(0,0) scale(1) } 50%{ transform:translate(-40px,-120px) scale(1.22) } }
+@keyframes sb-edge{ 0%{ transform:translateY(0) } 70%,100%{ transform:translateY(calc(100vh + 160px)) } }
+@keyframes sb-ping{ 0%{ transform:scale(1); opacity:.85 } 75%,100%{ transform:scale(2.3); opacity:0 } }
+@keyframes sb-label{ from{ background-position:100% 0 } to{ background-position:0% 0 } }
+@keyframes sb-label-h{ from{ background-position:100% 0 } to{ background-position:0% 0 } }
+@keyframes sb-in{ from{ opacity:0; transform:translateX(-10px) } }
+@keyframes sb-glow{ 0%,100%{ opacity:.7 } 50%{ opacity:1 } }
+@keyframes sb-sweep{ 0%,60%{ transform:translateX(-120%) } 90%,100%{ transform:translateX(320%) } }
+@keyframes sb-av{ 0%,100%{ background-position:0% 50% } 50%{ background-position:100% 50% } }
+@media (prefers-reduced-motion: reduce){
+  .sb-root *, .sb-root *::before, .sb-root *::after{ animation:none !important }
+}
+`
 
 export function SidebarContent() {
   return (
@@ -237,12 +320,18 @@ function SidebarInner() {
   }
 
   return (
-    <div style={{
+    <div className="sb-root" style={{
       display: 'flex', flexDirection: 'column', height: '100%', position: 'relative',
       background: 'linear-gradient(170deg, #0d1b2e 0%, #091524 55%, #060f1c 100%)',
       borderRight: '1px solid rgba(14,165,233,0.12)',
       overflow: 'hidden',
     }}>
+
+      <style>{SB_CSS}</style>
+      {/* Decorative only: drifting aurora glows + a light running down the right edge */}
+      <div className="sb-aurora sb-aurora-a" aria-hidden />
+      <div className="sb-aurora sb-aurora-b" aria-hidden />
+      <div className="sb-edge" aria-hidden />
 
       {/* Glossy top sheen overlay */}
       <div style={{
@@ -258,7 +347,7 @@ function SidebarInner() {
       }} />
 
       {/* ── Logo ── */}
-      <div onClick={() => { router.push('/projects'); if (isMobile) close() }}
+      <div className="sb-brand" onClick={() => { router.push('/projects'); if (isMobile) close() }}
         style={{
           position: 'relative', zIndex: 1,
           padding: '24px 20px 20px',
@@ -266,43 +355,24 @@ function SidebarInner() {
           borderBottom: '1px solid rgba(255,255,255,0.07)',
           flexShrink: 0, cursor: 'pointer',
         }}>
-        <div style={{ position: 'relative', flexShrink: 0, width: 54, height: 54, borderRadius: 14, overflow: 'hidden' }}>
-          {/* Custom logo (public/testra-logo.png). Falls back to the gradient tile if absent.
-              transform:scale zooms into the circle in case the PNG has transparent padding. */}
-          <img
-            src="/testra-logo.png"
-            alt="Testra"
-            onError={e => {
-              e.currentTarget.style.display = 'none'
-              const f = e.currentTarget.nextElementSibling as HTMLElement | null
-              if (f) f.style.display = 'flex'
-            }}
-            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', transform: 'scale(1.45)', filter: 'hue-rotate(185deg) saturate(1.15)' }}
-          />
-          <div style={{
-            width: 54, height: 54, borderRadius: 14,
-            background: 'linear-gradient(135deg,#f59e0b 0%,#f97316 60%,#ef4444 100%)',
-            display: 'none', alignItems: 'center', justifyContent: 'center',
-            boxShadow: '0 4px 18px rgba(249,115,22,0.55), inset 0 1px 0 rgba(255,255,255,0.22)',
-          }}>
-            <span style={{ color: 'white', fontWeight: 900, fontSize: 22, letterSpacing: '-1px', lineHeight: 1 }}>T</span>
-          </div>
-          <div style={{
-            position: 'absolute', bottom: 1, right: 1,
+        {/* Animated logo (components/layout/brand-logo.tsx) with the green online dot */}
+        <BrandLogo size={54}>
+          <div className="sb-online" style={{
+            position: 'absolute', bottom: 2, right: 2, zIndex: 3,
             width: 9, height: 9, borderRadius: '50%',
             background: '#22c55e',
             border: '2px solid #0f1220',
             boxShadow: '0 0 6px rgba(34,197,94,0.8)',
           }} />
-        </div>
-        <div>
-          <div style={{ fontFamily: "'Pacifico', cursive", fontWeight: 400, fontSize: 24, color: '#f0f2ff', letterSpacing: '0', lineHeight: 1.15 }}>Testra</div>
+        </BrandLogo>
+        <div style={{ marginLeft: 4 }}>
+          <div style={{ fontFamily: "'Pacifico', cursive", fontWeight: 400, fontSize: 24, color: '#f0f2ff', letterSpacing: '0', lineHeight: 1.15 }}><BrandWordmark base="#f0f2ff" /></div>
           <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.28)', letterSpacing: '0.18em', textTransform: 'uppercase', marginTop: 2 }}>QA Platform</div>
         </div>
       </div>
 
       {/* ── Content ── */}
-      <div style={{ flex: 1, overflowY: 'auto', paddingTop: 16, position: 'relative', zIndex: 1 }}>
+      <div className="sb-scroll" style={{ flex: 1, overflowY: 'auto', paddingTop: 16, position: 'relative', zIndex: 1 }}>
 
         {/* ── PERSONAL section ── */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 14px 8px 18px' }}>
@@ -313,7 +383,7 @@ function SidebarInner() {
             <ChevronRight size={11} color="rgba(255,255,255,0.35)" strokeWidth={2.5}
               style={{ flexShrink: 0, transform: personalExpanded ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform 0.22s ease' }} />
             <FolderKanban size={11} color="rgba(255,255,255,0.28)" strokeWidth={2} />
-            <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.16em', color: 'rgba(255,255,255,0.28)' }}>
+            <span className="sb-label" style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.16em', color: 'rgba(255,255,255,0.28)' }}>
               Personal
             </span>
             {!personalExpanded && projects.length > 0 && (
@@ -322,7 +392,7 @@ function SidebarInner() {
               </span>
             )}
           </div>
-          <a href="/new-project" title="New project" style={{
+          <a className="sb-plus" href="/new-project" title="New project" style={{
             width: 22, height: 22, borderRadius: 7, flexShrink: 0,
             background: 'rgba(14,165,233,0.14)', border: '1px solid rgba(14,165,233,0.30)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -342,12 +412,13 @@ function SidebarInner() {
           </div>
         )}
 
-        {projects.map(p => {
+        {projects.map((p, pi) => {
           const isActive = pathname.includes('/projects/' + p.id)
           return (
-            <div key={p.id}
+            <div key={p.id} className={`sb-item sb-item-p${isActive ? ' is-active' : ''}`}
               onContextMenu={e => { e.preventDefault(); const x=Math.min(e.clientX,window.innerWidth-180-8); const y=Math.min(e.clientY,window.innerHeight-80-8); setCtxMenu({ x, y, projectId: p.id }) }}
               style={{
+                animationDelay: `${Math.min(pi, 15) * 35}ms`,
                 position: 'relative', padding: '9px 20px 9px 22px', fontSize: 13.5, cursor: 'pointer',
                 color: isActive ? '#ffffff' : 'rgba(255,255,255,0.55)',
                 fontWeight: isActive ? 600 : 400,
@@ -396,10 +467,10 @@ function SidebarInner() {
         </div>{/* end personal collapse wrapper */}
 
         {/* ── TEAM section ── */}
-        <div style={{ margin: '12px 0 0', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 14 }}>
+        <div className="sb-divider" style={{ margin: '12px 0 0', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '0 18px 10px' }}>
             <Users size={11} color="rgba(255,255,255,0.28)" strokeWidth={2} />
-            <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.16em', color: 'rgba(255,255,255,0.28)' }}>
+            <span className="sb-label" style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.16em', color: 'rgba(255,255,255,0.28)' }}>
               Teams
             </span>
           </div>
@@ -432,7 +503,7 @@ function SidebarInner() {
                     </div>
 
                     {/* Team name (→ /team page) */}
-                    <div onClick={() => { router.push(`/team?tid=${team.id}`); if (isMobile) close() }}
+                    <div className="sb-team" onClick={() => { router.push(`/team?tid=${team.id}`); if (isMobile) close() }}
                       style={{
                         display: 'flex', alignItems: 'center', gap: 7, flex: 1, minWidth: 0,
                         padding: '6px 6px 6px 2px', cursor: 'pointer', borderRadius: 7,
@@ -442,10 +513,10 @@ function SidebarInner() {
                       onMouseEnter={e => { if (!isTeamActive) e.currentTarget.style.background = 'rgba(255,255,255,0.06)' }}
                       onMouseLeave={e => { if (!isTeamActive) e.currentTarget.style.background = 'transparent' }}>
                       {team.logoUrl ? (
-                        <img src={team.logoUrl} alt={team.name}
+                        <img className="sb-team-av" src={team.logoUrl} alt={team.name}
                           style={{ width: 22, height: 22, borderRadius: 7, flexShrink: 0, objectFit: 'cover', boxShadow: '0 2px 8px rgba(0,0,0,0.35)', display: 'block' }} />
                       ) : (
-                        <div style={{
+                        <div className="sb-team-av" style={{
                           width: 22, height: 22, borderRadius: 7, flexShrink: 0,
                           background: teamPalette(team.name).bg,
                           display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -467,7 +538,7 @@ function SidebarInner() {
                     </div>
 
                     {/* + New project in team */}
-                    <button
+                    <button className="sb-plus"
                       onClick={() => { router.push(`/new-project?teamId=${team.id}&teamName=${encodeURIComponent(team.name)}`); if (isMobile) close() }}
                       title={`New project in ${team.name}`}
                       style={{
@@ -489,12 +560,13 @@ function SidebarInner() {
                         No projects yet
                       </div>
                     ) : (
-                      tProjects.map(p => {
+                      tProjects.map((p, pi) => {
                         const isActive = pathname.includes('/projects/' + p.id)
                         return (
-                          <div key={p.id}
+                          <div key={p.id} className={`sb-item sb-item-t${isActive ? ' is-active' : ''}`}
                             onContextMenu={e => { e.preventDefault(); const x=Math.min(e.clientX,window.innerWidth-180-8); const y=Math.min(e.clientY,window.innerHeight-80-8); setCtxMenu({ x, y, projectId: p.id }) }}
                             style={{
+                              animationDelay: `${Math.min(pi, 15) * 35 + 60}ms`,
                               padding: '7px 20px 7px 54px', fontSize: 13, cursor: 'pointer',
                               color: isActive ? '#ffffff' : 'rgba(255,255,255,0.50)',
                               fontWeight: isActive ? 600 : 400,
@@ -630,14 +702,14 @@ function SidebarInner() {
       )}
 
       {/* ── Footer ── */}
-      <div style={{
+      <div className="sb-footer" style={{
         position: 'relative', zIndex: 1,
         padding: '10px 14px',
         borderTop: '1px solid rgba(255,255,255,0.06)',
         display: 'flex', alignItems: 'center', gap: 8,
       }}>
         {/* User avatar button */}
-        <button
+        <button className="sb-user"
           onClick={() => setShowUserMenu(v => !v)}
           title={userEmail}
           style={{
@@ -648,7 +720,7 @@ function SidebarInner() {
           }}
           onMouseEnter={e => { if (!showUserMenu) { e.currentTarget.style.background = 'rgba(255,255,255,0.09)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.16)' } }}
           onMouseLeave={e => { if (!showUserMenu) { e.currentTarget.style.background = 'rgba(255,255,255,0.05)'; e.currentTarget.style.borderColor = 'rgba(255,255,255,0.09)' } }}>
-          <div style={{
+          <div className="sb-avatar" style={{
             width: 22, height: 22, borderRadius: 6, flexShrink: 0,
             background: 'linear-gradient(135deg,#0ea5e9,#0284c7)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -662,7 +734,7 @@ function SidebarInner() {
           <ChevronUp size={12} color="rgba(255,255,255,0.30)" style={{ flexShrink: 0, transform: showUserMenu ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }} />
         </button>
 
-        <button
+        <button className="sb-help"
           onClick={() => setShowHelp(true)}
           title="How to use Testra"
           style={{

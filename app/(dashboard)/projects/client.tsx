@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { getProjects, getPlans, type Project } from '@/lib/db'
+import { BrandLogo, BrandWordmark } from '@/components/layout/brand-logo'
 
 export default function ProjectsClient() {
   const [projects, setProjects] = useState<Project[]>([])
@@ -38,22 +39,8 @@ export default function ProjectsClient() {
   if (projects.length === 0) {
     return (
       <div style={{ display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', minHeight:'70vh', gap:16 }}>
-        <div style={{ width:64, height:64, borderRadius:'50%', overflow:'hidden', display:'flex', alignItems:'center', justifyContent:'center' }}>
-          <img
-            src="/testra-logo.png"
-            alt="Testra"
-            onError={e => {
-              e.currentTarget.style.display = 'none'
-              const f = e.currentTarget.nextElementSibling as HTMLElement | null
-              if (f) f.style.display = 'flex'
-            }}
-            style={{ width:'100%', height:'100%', objectFit:'contain', display:'block', transform:'scale(1.45)', filter:'hue-rotate(185deg) saturate(1.15)' }}
-          />
-          <div style={{ width:'100%', height:'100%', background:'linear-gradient(135deg,#0ea5e9,#0284c7)', display:'none', alignItems:'center', justifyContent:'center' }}>
-            <span style={{ color:'white', fontSize:28, fontWeight:900 }}>T</span>
-          </div>
-        </div>
-        <h2 style={{ fontSize:22, fontWeight:800, color:'var(--text-primary)', margin:0, letterSpacing:'-0.4px' }}>Welcome to <span style={{ fontFamily:"'Pacifico', cursive", fontWeight:400, fontSize:26, color:'var(--accent-hover)' }}>Testra</span></h2>
+        <BrandLogo size={64} />
+        <h2 style={{ fontSize:22, fontWeight:800, color:'var(--text-primary)', margin:0, letterSpacing:'-0.4px' }}>Welcome to <BrandWordmark base="var(--accent-hover)" style={{ fontFamily:"'Pacifico', cursive", fontWeight:400, fontSize:26 }} /></h2>
         <p style={{ fontSize:14, color:'var(--text-muted)', margin:0 }}>Click the <strong style={{ color:'var(--text-body)' }}>+</strong> next to PROJECTS in the sidebar to get started.</p>
       </div>
     )
