@@ -3,7 +3,7 @@
 // "Generate with AI" pop-up for the script page.
 // Paste document text → AI suggests one-line test cases → review / change with AI → add to the script.
 // ─────────────────────────────────────────────────────
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   X, Check, Plus, Loader2, FileText, CircleAlert, Eraser, ArrowUp, Undo2,
@@ -22,6 +22,27 @@ const FOCUS_OPTIONS: { key: Focus; label: string; dot: string }[] = [
   { key: 'negative', label: 'Negative', dot: '#ef4444' },
   { key: 'edge', label: 'Edge cases', dot: '#f59e0b' },
 ]
+
+// Editable suggestion title: wraps long text onto more lines and grows to fit it.
+// Still a single test case: line breaks (typed or pasted) become spaces.
+function RowText({ value, label, onChange }: { value: string; label: string; onChange: (v: string) => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const fit = () => { const el = ref.current; if (!el) return; el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px` }
+  useLayoutEffect(fit, [value])
+  // re-fit when the pop-up's width changes (window resize)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let w = el.clientWidth
+    const ro = new ResizeObserver(() => { if (el.clientWidth !== w) { w = el.clientWidth; fit() } })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return (
+    <textarea ref={ref} rows={1} className="tai-row-input" value={value} aria-label={label} spellCheck={false}
+      onChange={e => onChange(e.target.value.replace(/[ \t]*\r?\n[ \t]*/g, ' '))} />
+  )
+}
 
 export function GenerateCasesModal({
   open, onClose, existingTitles, targetLabel, onAdd,
@@ -61,6 +82,8 @@ export function GenerateCasesModal({
     // Enter is handled here too: stopping the event below also keeps it from React's own handlers
     const stop = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); handleClose() }
+      // A suggestion is one test case title: its box wraps long text, but Enter never adds a line break
+      else if (e.key === 'Enter' && (e.target as HTMLElement | null)?.classList?.contains('tai-row-input')) { e.preventDefault() }
       else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         const id = (e.target as HTMLElement | null)?.id
         if (id === 'tai-doc' || id === 'tai-extra') { e.preventDefault(); if (!loading) generate() }
@@ -287,8 +310,8 @@ export function GenerateCasesModal({
                       {s.checked && <Check size={12} strokeWidth={3.2} />}
                     </button>
                     <span className="tai-num">{i + 1}</span>
-                    <input className="tai-row-input" value={s.title} aria-label={`Test case ${i + 1}`}
-                      onChange={e => setSuggestions(list => list.map(x => x.id === s.id ? { ...x, title: e.target.value } : x))} />
+                    <RowText value={s.title} label={`Test case ${i + 1}`}
+                      onChange={v => setSuggestions(list => list.map(x => x.id === s.id ? { ...x, title: v } : x))} />
                     <button type="button" className="tai-icon-btn tai-row-del" title="Remove this suggestion" aria-label="Remove"
                       onClick={() => setSuggestions(list => list.filter(x => x.id !== s.id))}>
                       <X size={13} strokeWidth={2.4} />
@@ -539,7 +562,14 @@ html.qf-light .tai-alert{ color:#b91c1c }
 .tai-row-input{
   flex:1; min-width:0; background:transparent; border:none; outline:none; color:var(--text-primary);
   font:inherit; font-size:13.5px; line-height:1.45; padding:4px 6px; border-radius:7px; transition:background .14s, color .14s;
+  /* long titles wrap onto the next lines so they can be read in full */
+  display:block; resize:none; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere; height:28px;
 }
+/* rows with wrapped text: keep the tick box, number and ✕ level with the first line */
+.tai-row:not(.tai-row-skel){ align-items:flex-start }
+.tai-row:not(.tai-row-skel) .tai-check{ margin-top:5px }
+.tai-row:not(.tai-row-skel) .tai-num{ line-height:28px }
+.tai-row:not(.tai-row-skel) .tai-row-del{ margin-top:1px }
 .tai-row-input:focus{ background:var(--bg-glass); box-shadow:inset 0 0 0 1px rgba(99,102,241,.35) }
 .tai-row.is-off .tai-row-input{ color:var(--text-muted) }
 .tai-row-del{ width:26px; height:26px; opacity:0 }
